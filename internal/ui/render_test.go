@@ -106,7 +106,7 @@ func TestRenderDiffTab(t *testing.T) {
 	}
 
 	out := RenderTab(state, TabDiff, Options{Width: 90, Height: 12, Interactive: true})
-	if !strings.Contains(out, "[2:diff]") || !strings.Contains(out, "mode: worktree diff") || !strings.Contains(out, "+newer") || !strings.Contains(out, "y/i/a copy, Y/I/A save") {
+	if !strings.Contains(out, "[2:diff]") || !strings.Contains(out, "mode: worktree diff") || !strings.Contains(out, "+newer") || !strings.Contains(out, "y/i/a copy") || strings.Contains(out, "save") {
 		t.Fatalf("diff tab did not render worktree patch:\n%s", out)
 	}
 
@@ -499,6 +499,15 @@ func assertFits(t *testing.T, out string, width, height int) {
 	for i, line := range lines {
 		if visibleLen(line) > width {
 			t.Fatalf("line %d has width %d, want at most %d:\n%s", i+1, visibleLen(line), width, out)
+		}
+	}
+}
+
+func TestPausedFooter(t *testing.T) {
+	opts := Options{Width: 80, Height: 14, Interactive: true, Selecting: true}
+	for _, frame := range []string{Render(gitstate.State{}, opts), RenderNativeStatus("clean", opts)} {
+		if !strings.Contains(frame, "[paused]") || !strings.Contains(frame, "v:back") {
+			t.Fatalf("missing resume hint: %s", frame)
 		}
 	}
 }

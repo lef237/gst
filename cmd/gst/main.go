@@ -42,6 +42,7 @@ func run(args []string) int {
 	var (
 		once     = flags.Bool("once", false, "print one snapshot and exit")
 		interval = flags.Duration("interval", 2*time.Second, "refresh interval for the TUI")
+		mouse    = flags.Bool("mouse", false, "start with mouse clicks and wheel scrolling enabled")
 		noColor  = flags.Bool("no-color", false, "disable ANSI colors")
 		logLimit = flags.Int("log", 200, "number of commits to keep available in the graph")
 		version  = flags.Bool("version", false, "print version and exit")
@@ -75,7 +76,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "gst: %v\n", err)
 		return 1
 	}
-	enterTUI()
+	enterTUI(*mouse)
 	tuiActive := true
 	cleanupTUI := func() {
 		if !tuiActive {
@@ -122,7 +123,7 @@ func run(args []string) int {
 		renderOpts := ui.Options{Color: color, Width: width, Height: height, Interactive: true, GraphAll: graphAll, DiffStaged: diffStaged, Scroll: scrolls[active], Notice: notice, Selecting: selecting}
 		frame := ""
 		if nativeStatus {
-			if (nativeRefreshPending || !nativeReady) && !nativeRefreshing {
+			if (nativeRefreshPending || !nativeReady) && !nativeRefreshing && !selecting {
 				nativeRefreshPending = false
 				nativeRefreshing = true
 				nativeRefreshID++
@@ -134,7 +135,7 @@ func run(args []string) int {
 				frame = loadingFrame("loading git status...", width, height)
 			}
 		} else {
-			if (stateRefreshPending || !stateReady) && !stateRefreshing {
+			if (stateRefreshPending || !stateReady) && !stateRefreshing && !selecting {
 				stateRefreshPending = false
 				stateRefreshing = true
 				stateRefreshID++
@@ -161,6 +162,9 @@ func run(args []string) int {
 			return 0
 		case result := <-stateRefreshes:
 			stateRefreshing = false
+			if selecting && stateReady {
+				continue
+			}
 			if result.id != stateRefreshID {
 				continue
 			}
@@ -179,6 +183,9 @@ func run(args []string) int {
 			}
 		case result := <-nativeRefreshes:
 			nativeRefreshing = false
+			if selecting && nativeReady {
+				continue
+			}
 			if result.id != nativeRefreshID {
 				continue
 			}
@@ -198,9 +205,14 @@ func run(args []string) int {
 				switch key {
 				case "v", "V":
 					selecting = false
-					setMouseCapture(true)
-					notice = "text selection off"
-					stateRefreshPending = true
+					if *mouse {
+						setMouseCapture(true)
+					}
+					if nativeStatus {
+						nativeRefreshPending = true
+					} else {
+						stateRefreshPending = true
+					}
 					forceDraw = true
 				case "q", "Q", "\x03":
 					return 0
@@ -295,8 +307,8 @@ func run(args []string) int {
 					stateReady = false
 					stateRefreshPending = true
 					forceDraw = true
-				} else if active == ui.TabDiff && !nativeStatus {
-					notice = deliverDiff(ctx, state, fullDiffTarget, key == "A")
+				} else if active == ui.TabDiff && !nativeStatus && key == "a" {
+					notice = copyDiff(ctx, state, fullDiffTarget)
 					forceDraw = true
 				}
 			case "s", "S":
@@ -305,20 +317,29 @@ func run(args []string) int {
 					scrolls[ui.TabDiff] = 0
 					forceDraw = true
 				}
-			case "y", "Y":
+			case "y":
 				if active == ui.TabDiff && !nativeStatus {
-					notice = deliverDiff(ctx, state, worktreeDiffTarget, key == "Y")
+					notice = copyDiff(ctx, state, worktreeDiffTarget)
 					forceDraw = true
 				}
-			case "i", "I":
+			case "i":
 				if active == ui.TabDiff && !nativeStatus {
-					notice = deliverDiff(ctx, state, stagedDiffTarget, key == "I")
+					notice = copyDiff(ctx, state, stagedDiffTarget)
 					forceDraw = true
 				}
 			case "v", "V":
 				selecting = true
-				setMouseCapture(false)
-				notice = "text selection on — drag to select & copy; press v to resume"
+				if *mouse {
+					setMouseCapture(false)
+				}
+			case "m", "M":
+				*mouse = !*mouse
+				setMouseCapture(*mouse)
+				if *mouse {
+					notice = "mouse on: click tabs and scroll"
+				} else {
+					notice = "mouse off: drag to select text"
+				}
 				forceDraw = true
 			case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 				next := ui.Tab(key[0] - '1')
@@ -471,26 +492,6 @@ const (
 	fullDiffTarget
 )
 
-func (t diffTarget) slug() string {
-	switch t {
-	case stagedDiffTarget:
-		return "staged"
-	case fullDiffTarget:
-		return "full"
-	default:
-		return "worktree"
-	}
-}
-
-// deliverDiff routes a diff-view key to the clipboard or to a patch file. The
-// key's case is what decides: lowercase copies, uppercase writes.
-func deliverDiff(ctx context.Context, state gitstate.State, target diffTarget, toFile bool) string {
-	if toFile {
-		return savePatch(state, target)
-	}
-	return copyDiff(ctx, state, target)
-}
-
 func copyDiff(ctx context.Context, state gitstate.State, target diffTarget) string {
 	label, text := diffPayload(state, target)
 	if text == "" {
@@ -607,8 +608,11 @@ func enableCBreakMode() (func(), error) {
 const mouseCaptureOn = "\x1b[?1000h\x1b[?1006h"
 const mouseCaptureOff = "\x1b[?1006l\x1b[?1000l"
 
-func enterTUI() {
-	fmt.Print("\x1b[?1049h\x1b[?25l" + mouseCaptureOn + "\x1b[H")
+func enterTUI(mouse bool) {
+	fmt.Print("\x1b[?1049h\x1b[?25l\x1b[H")
+	if mouse {
+		setMouseCapture(true)
+	}
 }
 
 func leaveTUI() {

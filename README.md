@@ -70,12 +70,6 @@ Interactive controls:
   - `y`: worktree diff (includes untracked/new files)
   - `i`: staged/index diff
   - `a`: full text patch from `HEAD` to the worktree, including untracked files
-- Save the same three diffs as a patch file with the uppercase keys `Y`, `I` and
-  `A`. The file is written to the directory `gst` was started from, named
-  `gst-<branch>-<target>-<YYYYMMDD-HHMMSS>.patch`, and an existing file is never
-  overwritten. Apply one with `git apply <file>`. Since `gst` counts untracked
-  files as worktree changes, a patch left in the repository shows up in the next
-  diff; add `*.patch` to `.gitignore` if that gets noisy
 - Changes `git apply` cannot replay are left out of every diff view and copy,
   and noted at the end of the patch, so a copied diff stays appliable with
   `git apply`:
@@ -85,11 +79,10 @@ Interactive controls:
   - `j`/`k`: one line
   - `d`/`u`: half a page
   - `f`/`b`: one page
-- Select and copy on-screen text with `v`: this toggles text selection mode,
-  which releases the mouse so you can drag-select text and copy it with your
-  terminal. The view freezes while selecting; press `v` again to resume mouse
-  tab switching. (Alternatively, without toggling, hold `Option` on macOS or
-  `Shift` on most Linux terminals while dragging to select.)
+- Drag to select text in your terminal. Press `v` to pause refreshes while
+  selecting and `v` again to resume.
+- Press `m` to enable or disable tab clicks and wheel scrolling. Start with
+  `gst --mouse` to enable them by default. Pausing releases the mouse.
 - Refresh with `r`; quit with `q`.
 
 The current tab's available keys are always shown in the footer. The available

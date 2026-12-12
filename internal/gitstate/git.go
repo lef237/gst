@@ -683,6 +683,9 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 func gitWithAllowedExitCodes(ctx context.Context, dir string, allowed []int, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	// Status should not refresh the index on disk. Partial clones must not
+	// contact a promisor remote while inspecting missing objects.
+	cmd.Env = append(cmd.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1")
 	// Keep stderr out of the captured output. Warnings such as the CRLF
 	// conversion notice are written while the diff itself is being streamed,
 	// so merging the two streams can drop a "warning:" line inside a hunk and

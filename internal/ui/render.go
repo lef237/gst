@@ -395,7 +395,7 @@ func nativeStatusBar(opts Options) string {
 func footerLines(active Tab, opts Options) []string {
 	if opts.Selecting {
 		items := []string{"drag to select text", "v:back", "q:quit"}
-		lines := wrapFooterItems("[select]", items, opts.Width)
+		lines := wrapFooterItems("[paused]", items, opts.Width)
 		for i, line := range lines {
 			lines[i] = color(opts, line, yellow)
 		}
@@ -424,7 +424,7 @@ func tabKeyItems(active Tab, opts Options) []string {
 		if compact {
 			return []string{"left/right:tabs", "1-8", "t:native", "v", "?", "r", "q"}
 		}
-		return []string{"left/right:tabs", "1-8:jump", "t:native", "v:select", "?:help", "r:refresh", "q:quit"}
+		return []string{"left/right:tabs", "1-8:jump", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
 	case TabGraph:
 		mode := "a --all"
 		if opts.GraphAll {
@@ -433,26 +433,29 @@ func tabKeyItems(active Tab, opts Options) []string {
 		if compact {
 			return []string{strings.ReplaceAll(mode, " ", ":"), "j/k", "d/u", "f/b", "left/right:tabs", "t:native", "v", "?", "r", "q"}
 		}
-		return []string{strings.ReplaceAll(mode, " ", ":"), "j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "v:select", "?:help", "r:refresh", "q:quit"}
+		return []string{strings.ReplaceAll(mode, " ", ":"), "j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
 	case TabDiff:
 		if compact {
-			return []string{"y:wt", "i:stg", "a:full", "Y/I/A:save", "s:toggle", "j/k", "d/u", "f/b", "left/right:tabs", "v", "?", "r", "q"}
+			return []string{"y:wt", "i:stg", "a:full", "s:toggle", "j/k", "d/u", "f/b", "left/right:tabs", "v", "?", "r", "q"}
 		}
-		return []string{"y:copy-worktree", "i:copy-staged", "a:copy-full", "Y/I/A:save-patch", "s:toggle", "j/k:line", "d/u:half", "f/b:page", "left/right:tabs", "v:select", "?:help", "r:refresh", "q:quit"}
+		return []string{"y:copy-worktree", "i:copy-staged", "a:copy-full", "s:toggle", "j/k:line", "d/u:half", "f/b:page", "left/right:tabs", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
 	case TabHelp:
 		if compact {
 			return []string{"j/k", "d/u", "f/b", "left/right", "1-8", "v", "q"}
 		}
-		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "1-8:jump", "v:select", "q:quit"}
+		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "1-8:jump", "m:mouse", "v:pause", "q:quit"}
 	default:
 		if compact {
 			return []string{"j/k", "d/u", "f/b", "left/right:tabs", "t:native", "v", "?", "r", "q"}
 		}
-		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "v:select", "?:help", "r:refresh", "q:quit"}
+		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
 	}
 }
 
 func nativeStatusFooterLines(opts Options) []string {
+	if opts.Selecting || opts.Notice != "" {
+		return footerLines(TabOverview, opts)
+	}
 	lines := wrapFooterItems("[keys]", []string{"t:back", "r:refresh", "q:quit"}, opts.Width)
 	for i, line := range lines {
 		lines[i] = color(opts, line, dim)
@@ -776,7 +779,7 @@ func diffLineAt(diff []string, mode, next string, width, index int, opts Options
 		line := color(opts, fmt.Sprintf("mode: %s diff", mode), cyanBold) + "  " + diffTogglePrompt(next, opts)
 		return truncate(line, width)
 	case 1:
-		return truncate(color(opts, "y/i/a copy, Y/I/A save: worktree, staged, full patch; binary/submodule omitted", dim), width)
+		return truncate(color(opts, "y/i/a copy: worktree, staged, full patch; binary/submodule omitted", dim), width)
 	}
 	diffIndex := index - 2
 	if diffIndex < 0 || diffIndex >= len(diff) {
@@ -1023,8 +1026,8 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"tab       move to the next view",
 		"right     move to the next view",
 		"left      move to the previous view",
-		"mouse     click a tab label to switch views; wheel scrolls the view",
-		"v         toggle text selection mode; frees the cursor to drag-select & copy",
+		"m         toggle mouse clicks and wheel scrolling (off by default)",
+		"v         pause refresh and release the mouse for text selection",
 		"q         quit",
 		"j/k       scroll graph and diff by one line",
 		"d/u       scroll graph and diff by half a page",
@@ -1035,7 +1038,6 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"i         copy staged/index diff on diff view",
 		"a         copy full text patch on diff view; binary/submodule omitted",
 		"          toggle --all on graph view",
-		"Y/I/A     save the same three diffs as a .patch file in the current dir",
 		"1-8       jump to a view directly",
 		"?         open this help view",
 		"t         toggle native git status",
