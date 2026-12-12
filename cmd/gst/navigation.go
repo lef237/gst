@@ -243,13 +243,14 @@ type diffResult struct {
 }
 
 type diffLoader struct {
-	results chan diffResult
-	cancel  context.CancelFunc
-	id      int
-	key     gitstate.DiffRequest
-	lines   []string
-	message string
-	pending bool
+	results     chan diffResult
+	cancel      context.CancelFunc
+	id          int
+	key         gitstate.DiffRequest
+	lines       []string
+	message     string
+	pending     bool
+	copyOnReady bool
 }
 
 func (l *diffLoader) reset() {
@@ -262,6 +263,7 @@ func (l *diffLoader) reset() {
 	l.lines = nil
 	l.message = ""
 	l.pending = false
+	l.copyOnReady = false
 }
 
 func (l *diffLoader) request(ctx context.Context, root string, key gitstate.DiffRequest, preview bool) {
@@ -295,9 +297,10 @@ func (l *diffLoader) request(ctx context.Context, root string, key gitstate.Diff
 	}(l.id)
 }
 
-func (l *diffLoader) accept(result diffResult) {
+// A copy requested while loading belongs only to this specific selection.
+func (l *diffLoader) accept(result diffResult) (copyNow bool) {
 	if result.id != l.id {
-		return
+		return false
 	}
 	l.pending = false
 	l.lines = result.lines
@@ -305,6 +308,9 @@ func (l *diffLoader) accept(result diffResult) {
 	if result.err != nil {
 		l.message = "diff unavailable: " + result.err.Error()
 	}
+	copyNow = l.copyOnReady
+	l.copyOnReady = false
+	return copyNow
 }
 
 func (n *navigation) renderOptions(ctx context.Context, s gitstate.State, opts ui.Options, l *diffLoader) ui.Options {
@@ -346,9 +352,13 @@ func (n *navigation) renderOptions(ctx context.Context, s gitstate.State, opts u
 	return opts
 }
 
-func copyDetail(ctx context.Context, d *ui.Detail) string {
-	if len(d.Lines) == 0 {
+func (l *diffLoader) copy(ctx context.Context) string {
+	if l.pending {
+		l.copyOnReady = true
+		return ""
+	}
+	if len(l.lines) == 0 {
 		return "no diff to copy"
 	}
-	return copyText(ctx, "diff", joinDiffSections(d.Lines))
+	return copyText(ctx, "diff", joinDiffSections(l.lines))
 }

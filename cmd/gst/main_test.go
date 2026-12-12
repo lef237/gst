@@ -320,11 +320,18 @@ func TestGraphNavigationSkipsConnectorsAndKeepsCursorVisible(t *testing.T) {
 
 func TestIgnoreLateDiffResult(t *testing.T) {
 	l := diffLoader{id: 3, pending: true}
-	l.accept(diffResult{id: 2, lines: []string{"old"}})
+	if got := l.copy(context.Background()); got != "" || !l.copyOnReady {
+		t.Fatal("copy was not queued")
+	}
+	if l.accept(diffResult{id: 2, lines: []string{"old"}}) {
+		t.Fatal("stale result triggered copy")
+	}
 	if !l.pending || len(l.lines) != 0 {
 		t.Fatal(l)
 	}
-	l.accept(diffResult{id: 3, lines: []string{"new"}})
+	if !l.accept(diffResult{id: 3, lines: []string{"new"}}) || l.copyOnReady {
+		t.Fatal("matching result should trigger one copy")
+	}
 	if l.pending || len(l.lines) != 1 || l.lines[0] != "new" {
 		t.Fatal(l)
 	}

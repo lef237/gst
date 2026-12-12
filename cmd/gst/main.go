@@ -166,7 +166,9 @@ func run(args []string) int {
 		case <-ctx.Done():
 			return 0
 		case result := <-diffResults:
-			loader.accept(result)
+			if loader.accept(result) {
+				notice = loader.copy(ctx)
+			}
 		case result := <-stateRefreshes:
 			stateRefreshing = false
 			if selecting && stateReady {
@@ -217,6 +219,7 @@ func run(args []string) int {
 				forceDraw = true
 			}
 		case key, ok := <-keys:
+			loader.copyOnReady = false
 			if !ok {
 				return 0
 			}
@@ -277,7 +280,7 @@ func run(args []string) int {
 				switch {
 				case renderOpts.Detail != nil:
 					if key == "y" {
-						notice = copyDetail(ctx, renderOpts.Detail)
+						notice = loader.copy(ctx)
 					}
 				case active == ui.TabGraph && (key == "a" || key == "A"):
 					graphAll = !graphAll
@@ -288,7 +291,7 @@ func run(args []string) int {
 					targets := map[string]diffTarget{"y": worktreeDiffTarget, "i": stagedDiffTarget, "a": fullDiffTarget}
 					notice = copyDiff(ctx, state, targets[key])
 				case renderOpts.Preview != nil && key == "y":
-					notice = copyDetail(ctx, renderOpts.Preview)
+					notice = loader.copy(ctx)
 				}
 			case "v", "V":
 				selecting = true
