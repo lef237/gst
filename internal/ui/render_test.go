@@ -106,12 +106,12 @@ func TestRenderDiffTab(t *testing.T) {
 	}
 
 	out := RenderTab(state, TabDiff, Options{Width: 90, Height: 12, Interactive: true})
-	if !strings.Contains(out, "[2:diff]") || !strings.Contains(out, "mode: worktree diff") || !strings.Contains(out, "+newer") || !strings.Contains(out, "y/i/a copy") || strings.Contains(out, "save") {
+	if !strings.Contains(out, "[2:diff]") || !strings.Contains(out, "diff worktree") || !strings.Contains(out, "+newer") || !strings.Contains(out, "y:copy-worktree") || strings.Contains(out, "save") {
 		t.Fatalf("diff tab did not render worktree patch:\n%s", out)
 	}
 
 	staged := RenderTab(state, TabDiff, Options{Width: 90, Height: 12, Interactive: true, DiffStaged: true})
-	if !strings.Contains(staged, "diff staged") || !strings.Contains(staged, "mode: staged diff") || !strings.Contains(staged, "+new") {
+	if !strings.Contains(staged, "diff staged") || !strings.Contains(staged, "s:worktree") || !strings.Contains(staged, "+new") {
 		t.Fatalf("diff tab did not render staged patch:\n%s", staged)
 	}
 }
@@ -128,7 +128,7 @@ func TestRenderDiffTogglePromptIsHighlighted(t *testing.T) {
 	}
 
 	out := RenderTab(state, TabDiff, Options{Width: 90, Height: 10, Interactive: true, Color: true})
-	want := string(yellowBold) + "press s to show staged diff" + string(reset)
+	want := string(yellowBold) + "s:staged" + string(reset)
 	if !strings.Contains(out, want) {
 		t.Fatalf("diff toggle prompt should be highlighted with yellow bold:\n%q", out)
 	}
@@ -154,7 +154,7 @@ func TestRenderTabFooterShowsCurrentKeys(t *testing.T) {
 	if len(lines) != 12 {
 		t.Fatalf("rendered %d lines, want exactly 12:\n%s", len(lines), out)
 	}
-	for _, want := range []string{"[keys]", "s:toggle", "y:copy-worktree", "i:copy-staged", "a:copy-full"} {
+	for _, want := range []string{"[keys]", "s:staged", "y:copy-worktree", "i:copy-staged", "a:copy-full"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("footer missing %q:\n%s", want, out)
 		}
@@ -357,12 +357,10 @@ func TestFileLinesPrioritizeConflicts(t *testing.T) {
 			{Status: "UU", Path: "first.go", Kind: "conflict"},
 		},
 	}
-	lines := fileLines(state, 80, Options{})
-	if len(lines) < 2 || !strings.Contains(lines[0], "first.go") {
-		t.Fatalf("conflict should be first: %#v", lines)
-	}
-	if !strings.Contains(lines[0], "CONFLICT") || !strings.Contains(lines[1], "WORKTREE") {
-		t.Fatalf("file kind labels should be rendered: %#v", lines)
+	out := RenderTab(state, TabFiles, Options{Width: 80, Height: 15, Interactive: true})
+	first, second := strings.Index(out, "CONFLICT"), strings.Index(out, "WORKTREE")
+	if first < 0 || second < first {
+		t.Fatalf("expected conflicts first: %s", out)
 	}
 }
 
@@ -562,6 +560,44 @@ func TestOverviewHitTesting(t *testing.T) {
 				}
 				if _, ok := ItemAt(s, TabOverview, opts, i+1, 100); ok {
 					t.Fatal("clicked through preview")
+				}
+			}
+		}
+	}
+}
+
+func TestPreviewSkipsOnlyMetadata(t *testing.T) {
+	d := Detail{Title: "worktree  demo", Lines: []string{"diff --git a/demo b/demo", "index 111..222", "--- a/demo", "+++ b/demo", "@@ -1 +1 @@", "--- old", "+++ new"}}
+	state := gitstate.State{Files: []gitstate.File{{Path: "demo", Kind: "worktree"}}}
+	opts := Options{Width: 120, Height: 12, Interactive: true, Preview: &d}
+	preview := Render(state, opts)
+	if strings.Contains(preview, "index 111") || strings.Contains(preview, "--- a/demo") || !strings.Contains(preview, "--- old") || !strings.Contains(preview, "+++ new") {
+		t.Fatal(preview)
+	}
+	opts.Preview = nil
+	opts.Detail = &d
+	full := Render(state, opts)
+	if !strings.Contains(full, "index 111") || !strings.Contains(full, "--- a/demo") {
+		t.Fatal(full)
+	}
+}
+
+func TestSmallOverviewKeepsCursorVisible(t *testing.T) {
+	s := gitstate.State{Files: make([]gitstate.File, 42), Recent: make([]gitstate.Commit, 32), Branch: "dev"}
+	for i := range s.Files {
+		s.Files[i] = gitstate.File{Path: "file", Status: "MM", Kind: "staged+worktree"}
+	}
+	for i := range s.Recent {
+		s.Recent[i] = gitstate.Commit{Short: "1234567", Subject: "message"}
+	}
+	for _, width := range []int{30, 48, 80, 120} {
+		for _, height := range []int{8, 12, 20} {
+			for _, cursor := range []int{0, 40, 42, 73} {
+				opts := Options{Width: width, Height: height, Interactive: true, Cursor: cursor}
+				frame := Render(s, opts)
+				assertFits(t, frame, width, height)
+				if !strings.Contains(frame, "> ") {
+					t.Fatalf("missing cursor %d: %s", cursor, frame)
 				}
 			}
 		}

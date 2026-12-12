@@ -1,8 +1,9 @@
 package ui
 
 import (
-	"github.com/lef237/gst/internal/gitstate"
 	"strings"
+
+	"github.com/lef237/gst/internal/gitstate"
 )
 
 type Detail struct {
@@ -38,6 +39,35 @@ func diffText(raw string, width int, opts Options) string {
 	return colorDiffLine(truncate(line, width), opts)
 }
 
+// Show the content of the first hunk quickly even on a short terminal.
+// Leave headers, mode changes and rename information intact in the full diff.
+func previewPanel(d *Detail, width, height int, opts Options) string {
+	if len(d.Lines) == 0 {
+		return detailPanel(d, width, height, opts)
+	}
+	var lines []string
+	inHunk := false
+	for _, line := range d.Lines {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
+			if !d.Commit {
+				continue
+			}
+		case strings.HasPrefix(line, "@@"):
+			inHunk = true
+		case !inHunk && (strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ")):
+			continue
+		}
+		if len(lines) == height-2 {
+			lines[len(lines)-1] = color(opts, "... Enter for full diff", dim)
+			break
+		}
+		lines = append(lines, diffText(line, width-4, opts))
+	}
+	return panel(safeText(d.Title), lines, width, height, opts)
+}
+
 func CanPreview(opts Options) bool {
 	return opts.Interactive && opts.Width >= 120 && opts.Height >= 12
 }
@@ -57,16 +87,11 @@ func overview(state gitstate.State, opts Options, height int) string {
 	for i, row := range rows {
 		lines[i] = row.text
 	}
-	body := strings.Join(lines, "\n")
 	if opts.Preview == nil {
-		return body
+		return strings.Join(lines, "\n")
 	}
-	right := detailPanel(opts.Preview, width-opts.Width-2, height, opts)
-	// The first line sets the column width in joinPanels.
-	if len(lines) > 0 {
-		lines[0] = padRight(lines[0], opts.Width)
-	}
-	return joinPanels(strings.Join(lines, "\n"), right)
+	right := previewPanel(opts.Preview, width-opts.Width-2, height, opts)
+	return joinPanels(lines, right, opts.Width)
 }
 
 func listHeight(active Tab, opts Options) int {

@@ -87,13 +87,10 @@ func renderTabBody(state gitstate.State, active Tab, opts Options, bodyHeight in
 		}
 		return graphScrollPanel(title, state, opts.Width, bodyHeight, opts)
 	case TabFiles:
-		return scrollPanel("changed files", fileLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
+		return fileScrollPanel(state, opts, bodyHeight)
 	case TabDiff:
-		title := "diff worktree"
-		if opts.DiffStaged {
-			title = "diff staged"
-		}
-		return diffScrollPanel(title, state, opts.Width, bodyHeight, opts)
+		d := workspaceDiff(state, opts)
+		return detailPanel(&d, opts.Width, bodyHeight, opts)
 	case TabBranches:
 		return scrollPanel("branches", branchLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
 	case TabStash:
@@ -126,7 +123,7 @@ func MaxScroll(state gitstate.State, active Tab, opts Options) int {
 	case TabFiles:
 		return max(0, len(state.Files)-rows)
 	case TabDiff:
-		return max(0, diffLineCount(state, opts)-rows)
+		return max(0, len(workspaceDiff(state, opts).Lines)-rows)
 	case TabBranches:
 		return max(0, len(branchLines(state, opts.Width-4, opts))-rows)
 	case TabStash:
@@ -335,6 +332,9 @@ func footerLines(active Tab, opts Options) []string {
 	for i := range lines {
 		lines[i] = color(opts, truncate(lines[i], opts.Width), dim)
 	}
+	if opts.Color && active == TabDiff && opts.Detail == nil && len(lines) > 0 {
+		lines[0] = strings.Replace(lines[0], items[0], color(opts, items[0], yellowBold)+string(dim), 1)
+	}
 	if opts.Notice != "" {
 		lines = append([]string{color(opts, truncate("[notice] "+safeText(opts.Notice), opts.Width), yellow)}, lines...)
 	}
@@ -374,9 +374,13 @@ func tabKeyItems(active Tab, opts Options) []string {
 			items = append(items, mouse, "v:pause")
 		}
 	case TabDiff:
-		items = []string{"s:toggle", "y:copy-worktree", "i:copy-staged", "a:copy-full"}
+		toggle := "s:staged"
+		if opts.DiffStaged {
+			toggle = "s:worktree"
+		}
+		items = []string{toggle, "y:copy-worktree", "i:copy-staged", "a:copy-full"}
 		if opts.Width < 80 {
-			items = []string{"s:toggle", "y:wt", "i:stg", "a:full"}
+			items = []string{toggle, "y:wt", "i:stg", "a:full"}
 		}
 	case TabHelp:
 		return []string{"Esc:back", "j/k:scroll", "q:quit"}
@@ -538,8 +542,11 @@ func fileLine(f gitstate.File, width int, opts Options) string {
 	if f.Kind == "staged" {
 		stats = statText(f.Staged, opts)
 	}
-	if f.Kind == "staged+worktree" && width >= 58 {
-		stats = "S " + statText(f.Staged, opts) + "  W " + stats
+	if f.Kind == "staged+worktree" && f.Staged.Known && f.Worktree.Known {
+		stats = "W " + stats
+		if width >= 48 {
+			stats = "S " + statText(f.Staged, opts) + "  " + stats
+		}
 	}
 	left := colorFileStatus(f.Status, opts) + " " + padRight(fileKindLabel(f.Kind, opts), 8) + " " + safeText(f.Path)
 	if stats != "" && width >= 35 {
@@ -556,7 +563,7 @@ func workspaceSummary(state gitstate.State, opts Options) string {
 	}
 	title := color(opts, "Changes", cyanBold) + "  " + count(len(state.Files), "file")
 	if c.Conflicted > 0 {
-		title += color(opts, fmt.Sprintf("  %d conflicts", c.Conflicted), red)
+		title += color(opts, "  "+count(c.Conflicted, "conflict"), red)
 	}
 	return title + color(opts, fmt.Sprintf("  %d staged", c.Staged), green) + color(opts, fmt.Sprintf("  %d modified", c.Modified), yellow) + color(opts, fmt.Sprintf("  %d new", c.Untracked), magenta)
 }
@@ -620,8 +627,9 @@ func overviewRows(state gitstate.State, opts Options, height int) []overviewRow 
 	}
 	start := clampScroll(opts.Cursor-frows+1, len(files), frows)
 	title := workspaceSummary(state, opts)
-	if frows < len(files) {
-		title += color(opts, fmt.Sprintf("  [%d-%d/%d]", start+1, start+frows, len(files)), dim)
+	if frows > 0 && frows < len(files) {
+		span := color(opts, fmt.Sprintf("  [%d-%d/%d]", start+1, start+frows, len(files)), dim)
+		title = truncate(title, opts.Width-visibleLen(span)) + span
 	}
 	if frows > 0 || len(files) == 0 {
 		add(title, -1)
@@ -706,76 +714,21 @@ func graphScrollPanel(title string, state gitstate.State, width, height int, opt
 	}, width, height, opts)
 }
 
-func selectedDiff(state gitstate.State, opts Options) ([]string, string, string) {
-	diff := state.WorktreeDiff
-	mode := "worktree"
-	next := "staged"
+func workspaceDiff(state gitstate.State, opts Options) Detail {
 	if opts.DiffStaged {
-		diff = state.StagedDiff
-		mode = "staged"
-		next = "worktree"
+		return Detail{Title: "diff staged", Lines: state.StagedDiff, Message: "no staged diff"}
 	}
-	return diff, mode, next
+	return Detail{Title: "diff worktree", Lines: state.WorktreeDiff, Message: "no worktree diff"}
 }
 
-func diffLineCount(state gitstate.State, opts Options) int {
-	diff, _, _ := selectedDiff(state, opts)
-	return diffDisplayLineCount(diff)
-}
-
-func diffDisplayLineCount(diff []string) int {
-	if len(diff) == 0 {
-		return 2
-	}
-	return len(diff) + 2
-}
-
-func diffLineAt(diff []string, mode, next string, width, index int, opts Options) string {
-	if len(diff) == 0 {
-		switch index {
-		case 0:
-			return color(opts, fmt.Sprintf("no %s diff", mode), green)
-		case 1:
-			return truncate(diffTogglePrompt(next, opts), width)
-		default:
-			return ""
-		}
-	}
-	switch index {
-	case 0:
-		line := color(opts, fmt.Sprintf("mode: %s diff", mode), cyanBold) + "  " + diffTogglePrompt(next, opts)
-		return truncate(line, width)
-	case 1:
-		return truncate(color(opts, "y/i/a copy: worktree, staged, full patch; binary/submodule omitted", dim), width)
-	}
-	diffIndex := index - 2
-	if diffIndex < 0 || diffIndex >= len(diff) {
-		return ""
-	}
-	return diffText(diff[diffIndex], width, opts)
-}
-
-func diffTogglePrompt(next string, opts Options) string {
-	return color(opts, fmt.Sprintf("press s to show %s diff", next), yellowBold)
-}
-
-func diffScrollPanel(title string, state gitstate.State, width, maxHeight int, opts Options) string {
-	diff, mode, next := selectedDiff(state, opts)
-	lineWidth := width - 4
-	return scrollPanelFromSource(title, diffDisplayLineCount(diff), func(index int) string {
-		return diffLineAt(diff, mode, next, lineWidth, index, opts)
-	}, width, maxHeight, opts)
-}
-
-func fileLines(state gitstate.State, width int, opts Options) []string {
+func fileScrollPanel(state gitstate.State, opts Options, height int) string {
 	if len(state.Files) == 0 {
-		return []string{color(opts, "no file changes", green)}
+		return panel("changed files", []string{color(opts, "no file changes", green)}, opts.Width, height, opts)
 	}
-	lines := make([]string, len(state.Files))
-	for i, file := range PrioritizedFiles(state.Files) {
-		lines[i] = cursorLine(fileLine(file, width-2, opts), i, opts)
-	}
-	return lines
+	files := PrioritizedFiles(state.Files)
+	return scrollPanelFromSource("changed files", len(files), func(i int) string {
+		return cursorLine(fileLine(files[i], opts.Width-6, opts), i, opts)
+	}, opts.Width, height, opts)
 }
 
 func PrioritizedFiles(files []gitstate.File) []gitstate.File {
@@ -1090,18 +1043,7 @@ func panelBorder(s string, opts Options) string {
 }
 
 func scrollPanel(title string, lines []string, width, maxHeight int, opts Options) string {
-	if maxHeight < 3 {
-		maxHeight = 3
-	}
-	contentRows := maxHeight - 2
-	scroll := clampScroll(opts.Scroll, len(lines), contentRows)
-	displayTitle := title
-	if len(lines) > contentRows {
-		start := scroll + 1
-		end := min(len(lines), scroll+contentRows)
-		displayTitle = fmt.Sprintf("%s %d-%d/%d", title, start, end, len(lines))
-	}
-	return panel(displayTitle, sliceLines(lines, scroll, contentRows), width, maxHeight, opts)
+	return scrollPanelFromSource(title, len(lines), func(i int) string { return lines[i] }, width, maxHeight, opts)
 }
 
 func scrollPanelFromSource(title string, total int, lineAt func(int) string, width, maxHeight int, opts Options) string {
@@ -1114,7 +1056,8 @@ func scrollPanelFromSource(title string, total int, lineAt func(int) string, wid
 	if total > contentRows {
 		start := scroll + 1
 		end := min(total, scroll+contentRows)
-		displayTitle = fmt.Sprintf("%s %d-%d/%d", title, start, end, total)
+		suffix := fmt.Sprintf(" %d-%d/%d", start, end, total)
+		displayTitle = truncate(title, width-6-visibleLen(suffix)) + suffix
 	}
 
 	visibleRows := min(contentRows, max(0, total-scroll))
@@ -1125,15 +1068,6 @@ func scrollPanelFromSource(title string, total int, lineAt func(int) string, wid
 	return panel(displayTitle, lines, width, maxHeight, opts)
 }
 
-func sliceLines(lines []string, scroll, rows int) []string {
-	if rows <= 0 || len(lines) == 0 {
-		return nil
-	}
-	scroll = clampScroll(scroll, len(lines), rows)
-	end := min(len(lines), scroll+rows)
-	return lines[scroll:end]
-}
-
 func clampScroll(scroll, total, rows int) int {
 	if scroll < 0 || total <= rows {
 		return 0
@@ -1142,11 +1076,9 @@ func clampScroll(scroll, total, rows int) int {
 	return min(scroll, maxScroll)
 }
 
-func joinPanels(left, right string) string {
-	ll := strings.Split(left, "\n")
+func joinPanels(ll []string, right string, leftW int) string {
 	rr := strings.Split(right, "\n")
 	rows := max(len(ll), len(rr))
-	leftW := visibleLen(ll[0])
 	var b strings.Builder
 	for i := 0; i < rows; i++ {
 		if i > 0 {
