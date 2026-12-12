@@ -1,0 +1,167 @@
+package gitstate
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Never infer a revision from a decorated, truncated graph line. Connector
+// rows have no NUL fields and are deliberately not selectable.
+const historyFormat = "--format=%x00%H%x00%h%x00%s%x00%d"
+
+type Commit struct {
+	OID, Short, Subject string
+	Row                 int
+}
+
+func parseHistory(out string) ([]string, []Commit) {
+	var graph []string
+	var commits []Commit
+	for _, line := range nonEmptyLines(out) {
+		fields := strings.SplitN(line, "\x00", 5)
+		if len(fields) == 5 {
+			commits = append(commits, Commit{OID: fields[1], Short: fields[2], Subject: fields[3], Row: len(graph)})
+			line = fields[0] + fields[2] + " " + fields[3] + fields[4]
+		}
+		graph = append(graph, line)
+	}
+	return graph, commits
+}
+
+type Stat struct {
+	Added, Deleted int
+	Binary, Known  bool
+}
+
+// --numstat -z --patch separates the stats from the patch with an extra
+// NUL. A rename has an empty path followed by the old and new names.
+func extractStats(out string, stats map[string]Stat) string {
+	if raw, patch, ok := strings.Cut(out, "\x00\x00"); ok {
+		parseStats(raw, stats)
+		return patch
+	}
+	return out
+}
+
+func parseStats(raw string, stats map[string]Stat) {
+	for raw != "" {
+		var line string
+		line, raw, _ = strings.Cut(raw, "\x00")
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		name := fields[2]
+		if name == "" {
+			_, raw, _ = strings.Cut(raw, "\x00")
+			name, raw, _ = strings.Cut(raw, "\x00")
+		}
+		if name == "" {
+			continue
+		}
+		added, _ := strconv.Atoi(fields[0])
+		deleted, _ := strconv.Atoi(fields[1])
+		stats[name] = Stat{Added: added, Deleted: deleted, Binary: fields[0] == "-", Known: true}
+	}
+}
+
+type Comparison struct {
+	Base, MergeBase, Head          string
+	Commits, Files, Added, Deleted int
+	Problem                        string
+}
+
+func compareMain(ctx context.Context, root, head, branch string, refs []Ref) Comparison {
+	c := Comparison{Head: head}
+	var ref string
+	for _, r := range refs {
+		switch {
+		case !r.Remote && r.Name == "main":
+			c.Base, ref = "main", "refs/heads/main"
+		case r.Remote && r.Name == "origin/main" && ref == "":
+			c.Base, ref = "origin/main", "refs/remotes/origin/main"
+		}
+	}
+	if ref == "" {
+		c.Problem = "main and origin/main are unavailable locally"
+		return c
+	}
+	if branch == "main" && c.Base == "main" {
+		c.MergeBase = head
+		return c
+	}
+	base, err := git(ctx, root, "merge-base", ref, head)
+	if err != nil {
+		c.Problem = "no merge base available with " + c.Base
+		return c
+	}
+	c.MergeBase = strings.TrimSpace(base)
+	if c.MergeBase == head {
+		return c
+	}
+	count, err := git(ctx, root, "rev-list", "--count", ref+".."+head, "--")
+	if err != nil {
+		c.Problem = err.Error()
+		return c
+	}
+	c.Commits, _ = strconv.Atoi(strings.TrimSpace(count))
+	out, err := git(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", c.MergeBase, head, "--")
+	if err != nil {
+		c.Problem = err.Error()
+		return c
+	}
+	stats := map[string]Stat{}
+	parseStats(out, stats)
+	c.Files = len(stats)
+	for _, s := range stats {
+		c.Added += s.Added
+		c.Deleted += s.Deleted
+	}
+	return c
+}
+
+// DiffRequest identifies one detail view, independently of the current
+// branch or cursor. An OID alone selects a commit, two select a comparison.
+type DiffRequest struct {
+	OID, From         string
+	Name, Original    string
+	Staged, Untracked bool
+}
+
+func (f File) Request(staged bool) DiffRequest {
+	return DiffRequest{Name: f.Name, Original: f.Original, Staged: staged, Untracked: f.Kind == "untracked"}
+}
+
+func ReadDiff(ctx context.Context, root string, req DiffRequest) ([]string, error) {
+	var args []string
+	var allowed []int
+	switch {
+	case req.From != "":
+		args = append(diffArgs("diff"), req.From, req.OID, "--")
+	case req.OID != "":
+		// Include the first commit, and show merges against their first parent.
+		args = append(diffArgs("show", "--format=", "--no-notes", "--no-show-signature", "--root", "--diff-merges=first-parent"), req.OID, "--")
+	case req.Name == "":
+		return nil, fmt.Errorf("no file or commit selected")
+	case req.Untracked:
+		args = append(diffArgs("diff", "--no-index"), "--", "/dev/null", req.Name)
+		allowed = []int{1}
+	default:
+		args = diffArgs("--literal-pathspecs", "diff")
+		if req.Staged {
+			args = append(args, "--cached")
+		}
+		args = append(args, "--", req.Name)
+		if req.Staged && req.Original != "" {
+			args = append(args, req.Original)
+		}
+	}
+	out, err := gitWithAllowedExitCodes(ctx, root, allowed, args...)
+	if err != nil {
+		return nil, err
+	}
+	text, dropped := stripUnappliableSections(out)
+	return diffLines(noteOmitted(joinRawDiffs(text), dropped)), nil
+}

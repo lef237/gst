@@ -35,6 +35,10 @@ type State struct {
 	WorktreeDiff []string
 	HeadDiff     []string
 	Graph        []string
+	Commits      []Commit
+	Recent       []Commit
+	Comparison   Comparison
+	headOID      string
 	Refs         []Ref
 	Tags         []Tag
 	Remotes      []Remote
@@ -54,6 +58,10 @@ type File struct {
 	Status string
 	Path   string
 	Kind   string
+	// Name is the literal path. Path includes the original name for display.
+	Name             string
+	Original         string
+	Staged, Worktree Stat
 }
 
 type Ref struct {
@@ -112,12 +120,14 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 	// refs are only captured here because parseRefs needs the branch name that
 	// parseStatus extracts, so their parsing is serialized afterward.
 	var (
-		mu        sync.Mutex
-		wg        sync.WaitGroup
-		statusOut string
-		statusOK  bool
-		refsOut   string
-		refsOK    bool
+		mu            sync.Mutex
+		wg            sync.WaitGroup
+		statusOut     string
+		statusOK      bool
+		refsOut       string
+		refsOK        bool
+		stagedStats   = make(map[string]Stat)
+		worktreeStats = make(map[string]Stat)
 	)
 	warn := func(err error) {
 		mu.Lock()
@@ -133,7 +143,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 	}
 
 	run(func() {
-		if out, err := git(ctx, root, "status", "--porcelain=v2", "--branch", "-z"); err == nil {
+		if out, err := git(ctx, root, "status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"); err == nil {
 			statusOut, statusOK = out, true
 		} else {
 			warn(err)
@@ -141,13 +151,13 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 	})
 	run(func() {
 		if out, err := collectGraph(ctx, root, opts.LogLimit, opts.GraphAll); err == nil {
-			state.Graph = nonEmptyLines(out)
+			state.Graph, state.Commits = parseHistory(out)
 		} else {
 			warn(err)
 		}
 	})
 	run(func() {
-		if staged, worktree, head, err := collectDiffs(ctx, root); err == nil {
+		if staged, worktree, head, err := collectDiffs(ctx, root, stagedStats, worktreeStats); err == nil {
 			state.StagedDiff = diffLines(staged)
 			state.WorktreeDiff = diffLines(worktree)
 			state.HeadDiff = diffLines(head)
@@ -196,11 +206,29 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 
 	if statusOK {
 		parseStatus(statusOut, &state)
+		for i := range state.Files {
+			f := &state.Files[i]
+			f.Staged, f.Worktree = stagedStats[f.Name], worktreeStats[f.Name]
+		}
 	}
 	if refsOK {
 		state.Refs = parseRefs(refsOut, state.Branch)
 	}
 
+	if state.headOID != "" {
+		run(func() {
+			out, err := git(ctx, root, "log", historyFormat, "--no-color", "--no-show-signature", "--no-decorate", "-n", strconv.Itoa(opts.LogLimit), state.headOID, "--")
+			if err != nil {
+				warn(err)
+				return
+			}
+			_, state.Recent = parseHistory(out)
+		})
+		run(func() {
+			state.Comparison = compareMain(ctx, root, state.headOID, state.Branch, state.Refs)
+		})
+		wg.Wait()
+	}
 	return state, nil
 }
 
@@ -214,14 +242,14 @@ func collectGraph(ctx context.Context, root string, limit int, all bool) (string
 	}
 
 	if all {
-		return git(ctx, root, "log", "--graph", "--decorate", "--oneline", "--all", "--date-order", "-n", strconv.Itoa(limit))
+		return git(ctx, root, "log", "--graph", "--decorate=short", "--no-color", "--no-show-signature", historyFormat, "--all", "--date-order", "-n", strconv.Itoa(limit))
 	}
 	out, err := git(ctx, root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
 	if err != nil {
 		return "", err
 	}
 	refs := append([]string{"HEAD"}, nonEmptyLines(out)...)
-	args := []string{"log", "--graph", "--decorate", "--oneline", "--date-order", "-n", strconv.Itoa(limit)}
+	args := []string{"log", "--graph", "--decorate=short", "--no-color", "--no-show-signature", historyFormat, "--date-order", "-n", strconv.Itoa(limit)}
 	args = append(args, refs...)
 	return git(ctx, root, args...)
 }
@@ -267,16 +295,16 @@ func diffArgs(args ...string) []string {
 	return append(append([]string{}, args...), diffFlags...)
 }
 
-func collectDiffs(ctx context.Context, root string) (string, string, string, error) {
-	cached, cachedDropped, err := collectDiff(ctx, root, "diff", "--cached")
+func collectDiffs(ctx context.Context, root string, stagedStats, worktreeStats map[string]Stat) (string, string, string, error) {
+	cached, cachedDropped, err := collectDiff(ctx, root, stagedStats, "diff", "--cached")
 	if err != nil {
 		return "", "", "", err
 	}
-	tracked, trackedDropped, err := collectDiff(ctx, root, "diff")
+	tracked, trackedDropped, err := collectDiff(ctx, root, worktreeStats, "diff")
 	if err != nil {
 		return "", "", "", err
 	}
-	untracked, untrackedDropped, err := collectUntrackedDiff(ctx, root)
+	untracked, untrackedDropped, err := collectUntrackedDiff(ctx, root, worktreeStats)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -293,7 +321,7 @@ func collectDiffs(ctx context.Context, root string) (string, string, string, err
 		head := noteOmitted(joinRawDiffs(cached, tracked, untracked), cachedDropped, trackedDropped, untrackedDropped)
 		return staged, worktree, head, nil
 	}
-	trackedHead, headDropped, err := collectDiff(ctx, root, "diff", "HEAD")
+	trackedHead, headDropped, err := collectDiff(ctx, root, nil, "diff", "HEAD")
 	if err != nil {
 		return "", "", "", err
 	}
@@ -301,16 +329,22 @@ func collectDiffs(ctx context.Context, root string) (string, string, string, err
 	return staged, worktree, head, nil
 }
 
-func collectDiff(ctx context.Context, root string, args ...string) (string, omitted, error) {
+func collectDiff(ctx context.Context, root string, stats map[string]Stat, args ...string) (string, omitted, error) {
+	if stats != nil {
+		args = append(args, "--numstat", "-z", "--patch")
+	}
 	out, err := git(ctx, root, diffArgs(args...)...)
 	if err != nil {
 		return "", omitted{}, err
+	}
+	if stats != nil {
+		out = extractStats(out, stats)
 	}
 	text, dropped := stripUnappliableSections(out)
 	return text, dropped, nil
 }
 
-func collectUntrackedDiff(ctx context.Context, root string) (string, omitted, error) {
+func collectUntrackedDiff(ctx context.Context, root string, stats map[string]Stat) (string, omitted, error) {
 	out, err := git(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return "", omitted{}, err
@@ -319,11 +353,12 @@ func collectUntrackedDiff(ctx context.Context, root string) (string, omitted, er
 	var diffs []string
 	var dropped omitted
 	for _, path := range nulSeparated(out) {
-		args := append(diffArgs("diff", "--no-index"), "--", "/dev/null", path)
+		args := append(diffArgs("diff", "--no-index", "--numstat", "-z", "--patch"), "--", "/dev/null", path)
 		diff, err := gitWithAllowedExitCodes(ctx, root, []int{1}, args...)
 		if err != nil {
 			return "", omitted{}, err
 		}
+		diff = extractStats(diff, stats)
 		text, sectionDropped := stripUnappliableSections(diff)
 		diffs = append(diffs, text)
 		dropped = mergeOmitted(dropped, sectionDropped)
@@ -355,12 +390,12 @@ func parseStatus(out string, state *State) {
 		}
 		switch line[0] {
 		case '1', '2':
-			parseTracked(line, "", state)
+			parseTracked(line, "", state, false)
 		case 'u':
-			parseUnmerged(line, state)
+			parseUnmerged(line, state, false)
 		case '?':
 			path := unquotePath(strings.TrimPrefix(line, "? "))
-			state.Files = append(state.Files, File{Status: "??", Path: path, Kind: "untracked"})
+			state.Files = append(state.Files, File{Status: "??", Path: path, Name: path, Kind: "untracked"})
 			state.Counts.Untracked++
 		}
 	}
@@ -379,19 +414,19 @@ func parseStatusZ(out string, state *State) {
 		}
 		switch record[0] {
 		case '1':
-			parseTracked(record, "", state)
+			parseTracked(record, "", state, true)
 		case '2':
 			origPath := ""
 			if i+1 < len(records) {
 				origPath = records[i+1]
 				i++
 			}
-			parseTracked(record, origPath, state)
+			parseTracked(record, origPath, state, true)
 		case 'u':
-			parseUnmerged(record, state)
+			parseUnmerged(record, state, true)
 		case '?':
 			path := strings.TrimPrefix(record, "? ")
-			state.Files = append(state.Files, File{Status: "??", Path: path, Kind: "untracked"})
+			state.Files = append(state.Files, File{Status: "??", Path: path, Name: path, Kind: "untracked"})
 			state.Counts.Untracked++
 		}
 	}
@@ -402,6 +437,7 @@ func parseHeader(line string, state *State) {
 	case strings.HasPrefix(line, "# branch.oid "):
 		oid := strings.TrimPrefix(line, "# branch.oid ")
 		if oid != "(initial)" {
+			state.headOID = oid
 			state.Head = shortHash(oid)
 		}
 	case strings.HasPrefix(line, "# branch.head "):
@@ -426,7 +462,7 @@ func parseHeader(line string, state *State) {
 	}
 }
 
-func parseTracked(line, zOrigPath string, state *State) {
+func parseTracked(line, zOrigPath string, state *State, nul bool) {
 	parts := strings.SplitN(line, " ", 9)
 	if len(parts) < 9 {
 		return
@@ -443,14 +479,17 @@ func parseTracked(line, zOrigPath string, state *State) {
 		}
 		path, zOrigPath = parseRenamePath(renameParts[9], zOrigPath)
 	}
-	path = unquotePath(path)
-	zOrigPath = unquotePath(zOrigPath)
+	if !nul {
+		path = unquotePath(path)
+		zOrigPath = unquotePath(zOrigPath)
+	}
+	name := path
 	if line[0] == '2' && zOrigPath != "" {
 		path = zOrigPath + " -> " + path
 	}
 
 	kind := classifyXY(xy)
-	state.Files = append(state.Files, File{Status: xy, Path: path, Kind: kind})
+	state.Files = append(state.Files, File{Status: xy, Path: path, Kind: kind, Name: name, Original: zOrigPath})
 	if xy[0] != '.' {
 		state.Counts.Staged++
 	}
@@ -459,12 +498,16 @@ func parseTracked(line, zOrigPath string, state *State) {
 	}
 }
 
-func parseUnmerged(line string, state *State) {
+func parseUnmerged(line string, state *State, nul bool) {
 	parts := strings.SplitN(line, " ", 11)
 	if len(parts) < 11 {
 		return
 	}
-	state.Files = append(state.Files, File{Status: parts[1], Path: unquotePath(parts[10]), Kind: "conflict"})
+	name := parts[10]
+	if !nul {
+		name = unquotePath(name)
+	}
+	state.Files = append(state.Files, File{Status: parts[1], Path: name, Name: name, Kind: "conflict"})
 	state.Counts.Conflicted++
 }
 

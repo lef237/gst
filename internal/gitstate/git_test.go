@@ -837,3 +837,146 @@ func runGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 }
+
+func TestInspectHistoryAndCompare(t *testing.T) {
+	root := initTestRepo(t)
+	ctx := context.Background()
+	runGit(t, root, "config", "user.email", "a@example.com")
+	runGit(t, root, "config", "user.name", "a")
+	runGit(t, root, "symbolic-ref", "HEAD", "refs/heads/main")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(name, body string) {
+		t.Helper()
+		write(name, body)
+		runGit(t, root, "add", "--", name)
+		runGit(t, root, "commit", "-qm", "change "+name)
+	}
+	collect := func() State {
+		t.Helper()
+		s, err := Collect(ctx, root, Options{})
+		if err != nil || len(s.Warnings) != 0 {
+			t.Fatalf("collect: %v %v", err, s.Warnings)
+		}
+		return s
+	}
+	inspect := func(r DiffRequest) string {
+		t.Helper()
+		lines, err := ReadDiff(ctx, root, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	commit("root", "root content\n")
+	runGit(t, root, "branch", "topic")
+	commit("upstream", "only on main\n")
+	runGit(t, root, "checkout", "-q", "topic")
+	commit("topic", "new text\n")
+	write("topic", "dirty\n")
+	write("unknown", "not committed\n")
+	s := collect()
+	if len(s.Recent) != 2 || len(s.Commits) != 3 || s.Recent[0].Subject != "change topic" {
+		t.Fatalf("history: %#v %#v", s.Recent, s.Commits)
+	}
+	for _, c := range s.Commits {
+		if !strings.Contains(s.Graph[c.Row], c.Short+" "+c.Subject) {
+			t.Fatalf("mapping %v %v", c, s.Graph)
+		}
+	}
+	c := s.Comparison
+	if c.Problem != "" || c.Files != 1 || c.Commits != 1 || c.Added != 1 || c.Deleted != 0 || c.MergeBase != s.Recent[1].OID {
+		t.Fatalf("comparison: %+v", c)
+	}
+	got := inspect(DiffRequest{From: c.MergeBase, OID: c.Head})
+	if !strings.Contains(got, "+new text") || strings.Contains(got, "upstream") || strings.Contains(got, "dirty") || strings.Contains(got, "unknown") {
+		t.Fatal(got)
+	}
+	if got != inspect(DiffRequest{OID: s.Recent[0].OID}) {
+		t.Fatal("single commit mismatched comparison")
+	}
+	if got := inspect(DiffRequest{OID: s.Recent[1].OID}); !strings.Contains(got, "+root content") {
+		t.Fatal(got)
+	}
+	runGit(t, root, "add", "topic")
+	runGit(t, root, "commit", "-qm", "edit topic")
+	runGit(t, root, "merge", "--no-ff", "-qm", "merge main", "main")
+	merge := collect().Recent[0]
+	if got := inspect(DiffRequest{OID: merge.OID}); !strings.Contains(got, "+only on main") || strings.Contains(got, "dirty") {
+		t.Fatalf("first parent: %s", got)
+	}
+	runGit(t, root, "update-ref", "refs/remotes/origin/main", "main")
+	runGit(t, root, "branch", "-D", "main")
+	if c := collect().Comparison; c.Base != "origin/main" || c.Problem != "" {
+		t.Fatalf("fallback: %+v", c)
+	}
+	runGit(t, root, "update-ref", "-d", "refs/remotes/origin/main")
+	if c := collect().Comparison; c.Problem == "" {
+		t.Fatalf("no main: %+v", c)
+	}
+}
+
+func TestFileStatsAndLiteralDiff(t *testing.T) {
+	root := initTestRepo(t)
+	ctx := context.Background()
+	runGit(t, root, "config", "user.email", "a@example.com")
+	runGit(t, root, "config", "user.name", "a")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[ab]", "old\n")
+	write("a", "also old\n")
+	write("before", "renamed\n")
+	runGit(t, root, "add", ".")
+	runGit(t, root, "commit", "-qm", "initial")
+	runGit(t, root, "mv", "before", "after -> file")
+	write("[ab]", "staged\n")
+	runGit(t, root, "add", ".")
+	write("[ab]", "workspace\nsecond\n")
+	write("a", "unrelated\n")
+	write("new file", "fresh\n")
+	s, err := Collect(ctx, root, Options{})
+	if err != nil || len(s.Files) != 4 {
+		t.Fatalf("%v %+v", err, s.Files)
+	}
+	for _, f := range s.Files {
+		read := func(staged bool) string {
+			t.Helper()
+			lines, err := ReadDiff(ctx, root, f.Request(staged))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(lines, "\n")
+		}
+		switch f.Name {
+		case "[ab]":
+			if f.Staged.Added != 1 || f.Worktree.Added != 2 || f.Worktree.Deleted != 1 {
+				t.Fatalf("stats: %+v", f)
+			}
+			if out := read(false); !strings.Contains(out, "+workspace") || strings.Contains(out, "unrelated") {
+				t.Fatal(out)
+			}
+			if out := read(true); !strings.Contains(out, "+staged") || strings.Contains(out, "workspace") {
+				t.Fatal(out)
+			}
+		case "after -> file":
+			if !f.Staged.Known || f.Original != "before" || !strings.Contains(read(true), "rename from before") {
+				t.Fatalf("rename: %+v", f)
+			}
+		case "new file":
+			if f.Worktree.Added != 1 || !strings.Contains(read(false), "+fresh") {
+				t.Fatalf("new: %+v", f)
+			}
+		case "a":
+		default:
+			t.Fatalf("unexpected file: %+v", f)
+		}
+	}
+}
