@@ -1,10 +1,11 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -797,33 +798,87 @@ func stty(args ...string) (string, error) {
 	return string(out), err
 }
 
+// Escape by itself means "back", but it can also begin a mouse report or
+// an arrow key. Wait briefly for a continuation, including across reads.
 func readKeys(ctx context.Context) <-chan string {
-	keys := make(chan string, 1)
+	chunks := make(chan []byte)
 	go func() {
-		reader := bufio.NewReader(os.Stdin)
+		defer close(chunks)
 		for {
-			b, err := reader.ReadByte()
+			buf := make([]byte, 256)
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				select {
+				case chunks <- buf[:n]:
+				case <-ctx.Done():
+					return
+				}
+			}
 			if err != nil {
-				close(keys)
 				return
 			}
-			key, err := parseKey(reader, b)
-			if err != nil {
-				close(keys)
+		}
+	}()
+	return decodeKeys(ctx, chunks)
+}
+
+func decodeKeys(ctx context.Context, chunks <-chan []byte) <-chan string {
+	keys := make(chan string, 32)
+	go func() {
+		defer close(keys)
+		var pending []byte
+		var timeout <-chan time.Time
+		for {
+			expired := false
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-chunks:
+				if !ok {
+					chunks = nil
+				}
+				pending = append(pending, chunk...)
+			case <-timeout:
+				expired = true
+			}
+			for len(pending) > 0 {
+				key := "esc"
+				used := 1
+				if pending[0] != '\x1b' || len(pending) == 1 || pending[1] == '[' || pending[1] == 'O' {
+					r := bytes.NewReader(pending[1:])
+					parsed, err := parseKey(r, pending[0])
+					if err == io.EOF && !expired && chunks != nil && len(pending) < 128 {
+						break
+					}
+					used = len(pending) - r.Len()
+					if err == nil {
+						key = parsed
+					} else if used > 1 {
+						key = ""
+					}
+				}
+				pending = pending[used:]
+				if key != "" {
+					select {
+					case keys <- key:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+			if chunks == nil {
 				return
 			}
-			if key == "" {
-				continue
-			}
-			if !enqueueLatest(ctx, keys, key) {
-				return
+			timeout = nil
+			if len(pending) > 0 {
+				timeout = time.After(50 * time.Millisecond)
 			}
 		}
 	}()
 	return keys
 }
 
-func parseKey(reader *bufio.Reader, b byte) (string, error) {
+func parseKey(reader io.ByteReader, b byte) (string, error) {
 	if b != '\x1b' {
 		return string([]byte{b}), nil
 	}
@@ -846,7 +901,7 @@ func parseKey(reader *bufio.Reader, b byte) (string, error) {
 	}
 }
 
-func parseCSIKey(reader *bufio.Reader) (string, error) {
+func parseCSIKey(reader io.ByteReader) (string, error) {
 	var seq strings.Builder
 	for {
 		b, err := reader.ReadByte()
@@ -953,7 +1008,7 @@ func parseSGRMouse(seq string) string {
 	return mousePressKey(button, row, col)
 }
 
-func parseLegacyMouse(reader *bufio.Reader) (string, error) {
+func parseLegacyMouse(reader io.ByteReader) (string, error) {
 	buttonByte, err := reader.ReadByte()
 	if err != nil {
 		return "", err
@@ -992,30 +1047,4 @@ func mousePressKey(button, row, col int) string {
 		return ""
 	}
 	return mouseKey(row, col)
-}
-
-func enqueueLatest(ctx context.Context, keys chan string, key string) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	default:
-	}
-
-	select {
-	case keys <- key:
-		return true
-	default:
-	}
-
-	select {
-	case <-keys:
-	default:
-	}
-
-	select {
-	case keys <- key:
-		return true
-	case <-ctx.Done():
-		return false
-	}
 }

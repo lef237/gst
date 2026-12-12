@@ -6,44 +6,32 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lef237/gst/internal/gitstate"
 	"github.com/lef237/gst/internal/ui"
 )
 
-func TestEnqueueLatestKeepsOnlyNewestKey(t *testing.T) {
-	keys := make(chan string, 1)
-	ctx := context.Background()
-
-	if !enqueueLatest(ctx, keys, "\t") {
-		t.Fatal("first enqueue failed")
-	}
-	if !enqueueLatest(ctx, keys, "\t") {
-		t.Fatal("second enqueue failed")
-	}
-	if !enqueueLatest(ctx, keys, "q") {
-		t.Fatal("third enqueue failed")
-	}
-
-	got := <-keys
-	if got != "q" {
-		t.Fatalf("got %q, want latest key q", got)
-	}
-
-	select {
-	case extra := <-keys:
-		t.Fatalf("unexpected queued key %q", extra)
-	default:
-	}
-}
-
-func TestEnqueueLatestStopsWhenContextIsDone(t *testing.T) {
+func TestKeySequenceAndStandaloneEscape(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	keys := make(chan string, 1)
-	if enqueueLatest(ctx, keys, "q") {
-		t.Fatal("enqueue should stop after context cancellation")
+	defer cancel()
+	chunks := make(chan []byte, 4)
+	keys := decodeKeys(ctx, chunks)
+	chunks <- []byte("3jj\x1b")
+	chunks <- []byte("[B\r\x1bq\x1b")
+	for _, want := range []string{"3", "j", "j", "down", "\r", "esc", "q", "esc"} {
+		select {
+		case got := <-keys:
+			if got != want {
+				t.Fatalf("got %q want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing key", want)
+		}
+	}
+	close(chunks)
+	if _, ok := <-keys; ok {
+		t.Fatal("extra key")
 	}
 }
 
