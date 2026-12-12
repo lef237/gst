@@ -53,12 +53,12 @@ func TestRenderGraphAllMode(t *testing.T) {
 	}
 
 	normal := RenderTab(state, TabGraph, Options{Width: 130, Height: 12, Interactive: true})
-	if !strings.Contains(normal, "press a to show detailed --all graph") {
+	if !strings.Contains(normal, "a:--all") {
 		t.Fatalf("normal graph should advertise --all toggle:\n%s", normal)
 	}
 
 	detailed := RenderTab(state, TabGraph, Options{Width: 130, Height: 12, Interactive: true, GraphAll: true})
-	if !strings.Contains(detailed, "commit graph --all") || !strings.Contains(detailed, "press a to return to normal branch graph") {
+	if !strings.Contains(detailed, "commit graph --all") || !strings.Contains(detailed, "a:normal") {
 		t.Fatalf("detailed graph mode was not rendered:\n%s", detailed)
 	}
 }
@@ -164,7 +164,7 @@ func TestRenderTabFooterShowsCurrentKeys(t *testing.T) {
 func TestRenderOverviewFooterUsesDescriptiveKeys(t *testing.T) {
 	state := gitstate.State{RepoRoot: "/repo", Branch: "main", Head: "abcdef1"}
 	out := RenderTab(state, TabOverview, Options{Width: 80, Height: 12, Interactive: true})
-	for _, want := range []string{"left/right:tabs", "t:native"} {
+	for _, want := range []string{"j/k:select", "Enter:diff", "c:compare"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("overview footer missing %q:\n%s", want, out)
 		}
@@ -197,12 +197,12 @@ func TestScrollablePanelUsesOffset(t *testing.T) {
 		},
 	}
 
-	out := RenderTab(state, TabGraph, Options{Width: 90, Height: 9, Interactive: true, Scroll: 4})
-	if !strings.Contains(out, "commit graph 5-") || !strings.Contains(out, "2222222") {
+	out := RenderTab(state, TabGraph, Options{Width: 90, Height: 9, Interactive: true, Scroll: 1})
+	if !strings.Contains(out, "commit graph 2-") || !strings.Contains(out, "2222222") {
 		t.Fatalf("graph should render with scroll offset:\n%s", out)
 	}
-	if got := MaxScroll(state, TabGraph, Options{Width: 90, Height: 9, Interactive: true}); got != 5 {
-		t.Fatalf("max graph scroll = %d, want 5", got)
+	if got := MaxScroll(state, TabGraph, Options{Width: 90, Height: 9, Interactive: true}); got != 2 {
+		t.Fatalf("max graph scroll = %d, want 2", got)
 	}
 }
 
@@ -523,6 +523,47 @@ func TestPausedFooter(t *testing.T) {
 	for _, frame := range []string{Render(gitstate.State{}, opts), RenderNativeStatus("clean", opts)} {
 		if !strings.Contains(frame, "[paused]") || !strings.Contains(frame, "v:back") {
 			t.Fatalf("missing resume hint: %s", frame)
+		}
+	}
+}
+
+func TestDetailAndPreviewWithControlCharacters(t *testing.T) {
+	state := gitstate.State{Branch: "main", Head: "1234567", Recent: []gitstate.Commit{{Short: "1234567", Subject: "安定した表示"}}}
+	d := &Detail{Title: "commit 1234567", Commit: true, Lines: []string{"+hello\tworld", "-bad\x1b[2J"}}
+	for _, width := range []int{30, 40, 80, 120, 160} {
+		for _, color := range []bool{true, false} {
+			opts := Options{Interactive: true, Width: width, Height: 16, Detail: d, Color: color}
+			frame := Render(state, opts)
+			assertFits(t, frame, width, 16)
+			if !strings.Contains(frame, "+hello") || strings.Contains(frame, "\x1b[2J") || strings.Contains(frame, "\t") {
+				t.Fatalf("unsafe or missing content: %q", frame)
+			}
+			if CanPreview(opts) {
+				opts.Detail, opts.Preview = nil, d
+				frame = Render(state, opts)
+				assertFits(t, frame, width, 16)
+				if !strings.Contains(frame, "安定した表示") || !strings.Contains(frame, "+hello") {
+					t.Fatalf("missing preview: %s", frame)
+				}
+			}
+		}
+	}
+}
+
+func TestOverviewHitTesting(t *testing.T) {
+	s := gitstate.State{Branch: "dev", Comparison: gitstate.Comparison{Base: "main", Head: "h"}, Files: []gitstate.File{{Path: "a.go", Kind: "staged"}}, Recent: []gitstate.Commit{{Short: "b", Subject: "second"}}}
+	opts := Options{Interactive: true, Height: 20, Width: 120, Preview: &Detail{Title: "worktree"}}
+	frame := Render(s, opts)
+	for i, line := range strings.Split(frame, "\n") {
+		for token, want := range map[string]int{"main...HEAD": CompareRow, "a.go": 0, "second": 1} {
+			if strings.Contains(line, token) {
+				if got, ok := ItemAt(s, TabOverview, opts, i+1, 5); !ok || got != want {
+					t.Fatalf("click %s: %d %v", line, got, ok)
+				}
+				if _, ok := ItemAt(s, TabOverview, opts, i+1, 100); ok {
+					t.Fatal("clicked through preview")
+				}
+			}
 		}
 	}
 }

@@ -201,18 +201,6 @@ func TestTabNavigationWraps(t *testing.T) {
 	}
 }
 
-func TestCanScrollListTabs(t *testing.T) {
-	if canScroll(ui.TabOverview, false) {
-		t.Fatal("overview should not scroll")
-	}
-	if !canScroll(ui.TabFiles, false) || !canScroll(ui.TabRefs, false) || !canScroll(ui.TabHelp, false) {
-		t.Fatal("list-style tabs should scroll")
-	}
-	if canScroll(ui.TabFiles, true) {
-		t.Fatal("native status mode keeps its own static view")
-	}
-}
-
 func TestDiffClipboardPayloads(t *testing.T) {
 	state := gitstate.State{
 		StagedDiff: []string{
@@ -250,5 +238,113 @@ func TestDiffClipboardPayloadEmpty(t *testing.T) {
 	_, text := diffPayload(gitstate.State{}, fullDiffTarget)
 	if text != "" {
 		t.Fatalf("empty all-diff payload = %q, want empty", text)
+	}
+}
+
+func TestNavigationPreservesSelectionAcrossViews(t *testing.T) {
+	s := gitstate.State{
+		Files:      []gitstate.File{{Name: "both", Path: "both", Kind: "staged+worktree"}},
+		Recent:     []gitstate.Commit{{OID: "a", Short: "a"}, {OID: "b", Short: "b"}},
+		Comparison: gitstate.Comparison{Base: "main", MergeBase: "base", Head: "head", Files: 1},
+	}
+	n := newNavigation()
+	press := func(k string) { n.handle(k, s, ui.Options{Width: 100, Height: 24, Interactive: true}) }
+	press("\r")
+	req, d := n.selection(s)
+	if !n.detail || !d.Mixed || req.Staged || req.Name != "both" {
+		t.Fatal(req, d)
+	}
+	press("s")
+	if req, _ := n.selection(s); !req.Staged {
+		t.Fatal(req)
+	}
+	n.back()
+	press("j")
+	press("\n")
+	press("n")
+	press("j")
+	if req, d := n.selection(s); !d.Commit || req.OID != "b" || n.detailScroll != 1 {
+		t.Fatal(req, d, n)
+	}
+	press("c")
+	press("d")
+	if req, _ := n.selection(s); req.From != "base" || req.OID != "head" || n.compareScroll == 0 {
+		t.Fatal(req, n)
+	}
+	n.help = true
+	n.back()
+	n.back()
+	if n.compare || !n.detail || n.detailScroll != 1 {
+		t.Fatal(n)
+	}
+	press("p")
+	if n.detailScroll != 0 || n.cursor[ui.TabOverview] != 1 {
+		t.Fatal(n)
+	}
+	updated := s
+	updated.Recent = append([]gitstate.Commit{{OID: "new"}}, s.Recent...)
+	n.refresh(s, updated)
+	n.back()
+	if n.cursor[ui.TabOverview] != 2 || n.detail {
+		t.Fatal(n)
+	}
+	n.refresh(updated, gitstate.State{})
+	if n.cursor[ui.TabOverview] != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestGraphNavigationSkipsConnectorsAndKeepsCursorVisible(t *testing.T) {
+	s := gitstate.State{Graph: []string{"* a", "|/", "* b", "|\\", "* c", "* d"}, Commits: []gitstate.Commit{
+		{OID: "a", Row: 0}, {OID: "b", Row: 2}, {OID: "c", Row: 4}, {OID: "d", Row: 5},
+	}}
+	n := newNavigation()
+	n.switchTo(ui.TabGraph)
+	opts := ui.Options{Width: 90, Height: 8, Interactive: true, Mouse: true}
+	n.handle(mouseKey(5, 4), s, opts)
+	if n.detail {
+		t.Fatal("connector selected")
+	}
+	n.handle(mouseKey(6, 4), s, opts)
+	req, _ := n.selection(s)
+	if !n.detail || req.OID != "b" {
+		t.Fatal(n, req)
+	}
+	n.back()
+	n.handle("end", s, opts)
+	got := n.renderOptions(context.Background(), s, opts, &diffLoader{})
+	if got.Scroll != 3 || !strings.Contains(ui.RenderTab(s, ui.TabGraph, got), "> * d") {
+		t.Fatal(got)
+	}
+}
+
+func TestIgnoreLateDiffResult(t *testing.T) {
+	l := diffLoader{id: 3, pending: true}
+	l.accept(diffResult{id: 2, lines: []string{"old"}})
+	if !l.pending || len(l.lines) != 0 {
+		t.Fatal(l)
+	}
+	l.accept(diffResult{id: 3, lines: []string{"new"}})
+	if l.pending || len(l.lines) != 1 || l.lines[0] != "new" {
+		t.Fatal(l)
+	}
+}
+
+func TestNavigationPreviewAndEmptyComparison(t *testing.T) {
+	n := newNavigation()
+	l := diffLoader{key: gitstate.DiffRequest{OID: "c"}, lines: []string{"+hello"}}
+	s := gitstate.State{Recent: []gitstate.Commit{{OID: "c", Short: "c", Subject: "show diff"}}}
+	opts := ui.Options{Width: 120, Height: 24, Interactive: true}
+	render := func() ui.Options { return n.renderOptions(context.Background(), s, opts, &l) }
+	if o := render(); o.Preview == nil || !strings.Contains(ui.Render(s, o), "+hello") {
+		t.Fatal(o)
+	}
+	n.handle("p", s, opts)
+	if o := render(); o.Preview != nil {
+		t.Fatal(o)
+	}
+	n.handle("c", s, opts)
+	if o := render(); o.Detail == nil || !strings.Contains(o.Detail.Message, "no commits") {
+		t.Fatal(o)
 	}
 }

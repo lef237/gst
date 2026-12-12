@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,11 +100,12 @@ func run(args []string) int {
 	keys := readKeys(ctx)
 	stateRefreshes := make(chan stateRefreshResult, 1)
 	nativeRefreshes := make(chan nativeRefreshResult, 1)
-	active := ui.TabOverview
+	nav := newNavigation()
+	loader := diffLoader{results: make(chan diffResult, 1)}
+	defer loader.reset()
 	nativeStatus := false
 	graphAll := false
-	diffStaged := false
-	scrolls := map[ui.Tab]int{}
+
 	var state gitstate.State
 	stateReady := false
 	nativeOutput := ""
@@ -121,7 +123,8 @@ func run(args []string) int {
 	selecting := false
 
 	for {
-		renderOpts := ui.Options{Color: color, Width: width, Height: height, Interactive: true, GraphAll: graphAll, DiffStaged: diffStaged, Scroll: scrolls[active], Notice: notice, Selecting: selecting}
+		active := nav.active()
+		renderOpts := ui.Options{Color: color, Width: width, Height: height, Interactive: true, GraphAll: graphAll, Mouse: *mouse, Notice: notice, Selecting: selecting}
 		frame := ""
 		if nativeStatus {
 			if (nativeRefreshPending || !nativeReady) && !nativeRefreshing && !selecting {
@@ -143,10 +146,7 @@ func run(args []string) int {
 				startStateRefresh(ctx, stateRefreshID, opts, graphAll, stateRefreshes)
 			}
 			if stateReady {
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = min(scrolls[active], ui.MaxScroll(state, active, renderOpts))
-					renderOpts.Scroll = scrolls[active]
-				}
+				renderOpts = nav.renderOptions(ctx, state, renderOpts, &loader)
 				frame = ui.RenderTab(state, active, renderOpts)
 			} else {
 				frame = loadingFrame("loading repository state...", width, height)
@@ -158,9 +158,15 @@ func run(args []string) int {
 			forceDraw = false
 		}
 
+		diffResults := loader.results
+		if selecting {
+			diffResults = nil
+		}
 		select {
 		case <-ctx.Done():
 			return 0
+		case result := <-diffResults:
+			loader.accept(result)
 		case result := <-stateRefreshes:
 			stateRefreshing = false
 			if selecting && stateReady {
@@ -176,6 +182,18 @@ func run(args []string) int {
 			}
 			if result.err != nil {
 				return failTUI(result.err)
+			}
+			result.state.Files = ui.PrioritizedFiles(result.state.Files)
+			nav.refresh(state, result.state)
+			if loader.key.Name != "" {
+				// Leave a stable preview alone when the watch tick changed nothing.
+				changed := !slices.Equal(state.WorktreeDiff, result.state.WorktreeDiff)
+				if loader.key.Staged {
+					changed = !slices.Equal(state.StagedDiff, result.state.StagedDiff)
+				}
+				if changed {
+					loader.reset()
+				}
 			}
 			state = result.state
 			stateReady = true
@@ -224,109 +242,53 @@ func run(args []string) int {
 				notice = ""
 				forceDraw = true
 			}
-			if next, ok := tabClick(key, active, nativeStatus, stateReady, width); ok {
-				active = next
-				nativeStatus = false
-				forceDraw = true
+			if next, ok := tabClick(key, active, nativeStatus, stateReady, width); ok && *mouse {
+				nav.switchTo(next)
 				continue
 			}
 			switch key {
 			case "q", "Q", "\x03":
 				return 0
+			case "esc":
+				if nativeStatus {
+					nativeStatus = false
+				} else {
+					nav.back()
+				}
 			case "\t", "right":
-				active = nextTab(active)
+				nav.switchTo(nextTab(active))
 				nativeStatus = false
-				forceDraw = true
 			case "left":
-				active = previousTab(active)
+				nav.switchTo(previousTab(active))
 				nativeStatus = false
-				forceDraw = true
-			case "down", "j", "J":
-				if canScroll(active, nativeStatus) {
-					scrolls[active]++
-					forceDraw = true
-				}
-			case "up", "k", "K":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = max(0, scrolls[active]-1)
-					forceDraw = true
-				}
-			case "wheeldown":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] += wheelStep
-					forceDraw = true
-				}
-			case "wheelup":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = max(0, scrolls[active]-wheelStep)
-					forceDraw = true
-				}
-			case "pagedown", "f", "F":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] += pageStep(height)
-					forceDraw = true
-				}
-			case "pageup", "b", "B":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = max(0, scrolls[active]-pageStep(height))
-					forceDraw = true
-				}
-			case "d", "D":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] += halfPageStep(height)
-					forceDraw = true
-				}
-			case "u", "U":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = max(0, scrolls[active]-halfPageStep(height))
-					forceDraw = true
-				}
-			case "home":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = 0
-					forceDraw = true
-				}
-			case "end":
-				if canScroll(active, nativeStatus) {
-					scrolls[active] = 1 << 30
-					forceDraw = true
-				}
 			case "?":
 				nativeStatus = false
-				active = ui.TabHelp
-				forceDraw = true
+				nav.help = !nav.help
+				nav.scroll[ui.TabHelp] = 0
 			case "t", "T":
 				nativeStatus = !nativeStatus
-				if nativeStatus && !nativeReady {
+				if nativeStatus {
 					nativeRefreshPending = true
 				}
-				forceDraw = true
-			case "a", "A":
-				if active == ui.TabGraph && !nativeStatus {
+			case "a", "A", "y", "i":
+				if nativeStatus || !stateReady {
+					continue
+				}
+				switch {
+				case renderOpts.Detail != nil:
+					if key == "y" {
+						notice = copyDetail(ctx, renderOpts.Detail)
+					}
+				case active == ui.TabGraph && (key == "a" || key == "A"):
 					graphAll = !graphAll
-					scrolls[ui.TabGraph] = 0
+					nav.scroll[ui.TabGraph] = 0
 					stateReady = false
 					stateRefreshPending = true
-					forceDraw = true
-				} else if active == ui.TabDiff && !nativeStatus && key == "a" {
-					notice = copyDiff(ctx, state, fullDiffTarget)
-					forceDraw = true
-				}
-			case "s", "S":
-				if active == ui.TabDiff && !nativeStatus {
-					diffStaged = !diffStaged
-					scrolls[ui.TabDiff] = 0
-					forceDraw = true
-				}
-			case "y":
-				if active == ui.TabDiff && !nativeStatus {
-					notice = copyDiff(ctx, state, worktreeDiffTarget)
-					forceDraw = true
-				}
-			case "i":
-				if active == ui.TabDiff && !nativeStatus {
-					notice = copyDiff(ctx, state, stagedDiffTarget)
-					forceDraw = true
+				case active == ui.TabDiff && key != "A":
+					targets := map[string]diffTarget{"y": worktreeDiffTarget, "i": stagedDiffTarget, "a": fullDiffTarget}
+					notice = copyDiff(ctx, state, targets[key])
+				case renderOpts.Preview != nil && key == "y":
+					notice = copyDetail(ctx, renderOpts.Preview)
 				}
 			case "v", "V":
 				selecting = true
@@ -346,10 +308,11 @@ func run(args []string) int {
 				next := ui.Tab(key[0] - '1')
 				if int(next) < len(ui.Tabs()) {
 					nativeStatus = false
-					active = next
+					nav.switchTo(next)
 					forceDraw = true
 				}
 			case "r", "R":
+				loader.reset()
 				if nativeStatus {
 					nativeReady = false
 					nativeRefreshPending = true
@@ -357,6 +320,10 @@ func run(args []string) int {
 					stateRefreshPending = true
 				}
 				forceDraw = true
+			default:
+				if stateReady && !nativeStatus {
+					nav.handle(key, state, renderOpts)
+				}
 			}
 		case <-ticker.C:
 			if selecting {
@@ -467,13 +434,6 @@ func previousTab(active ui.Tab) ui.Tab {
 	return active - 1
 }
 
-func canScroll(active ui.Tab, native bool) bool {
-	if native {
-		return false
-	}
-	return active != ui.TabOverview
-}
-
 func tabClick(key string, active ui.Tab, nativeStatus, stateReady bool, width int) (ui.Tab, bool) {
 	if nativeStatus || !stateReady {
 		return ui.TabOverview, false
@@ -495,6 +455,9 @@ const (
 
 func copyDiff(ctx context.Context, state gitstate.State, target diffTarget) string {
 	label, text := diffPayload(state, target)
+	return copyText(ctx, label, text)
+}
+func copyText(ctx context.Context, label, text string) string {
 	if text == "" {
 		return "nothing to copy: " + label + " is empty"
 	}

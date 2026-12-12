@@ -12,16 +12,18 @@ import (
 )
 
 type Options struct {
-	Color       bool
-	Width       int
-	Height      int
-	Interactive bool
-	GraphAll    bool
-	DiffStaged  bool
-	Scroll      int
-	Cursor      int
-	Notice      string
-	Selecting   bool
+	Color           bool
+	Width           int
+	Height          int
+	Interactive     bool
+	GraphAll        bool
+	DiffStaged      bool
+	Scroll          int
+	Cursor          int
+	Detail, Preview *Detail
+	Mouse           bool
+	Notice          string
+	Selecting       bool
 }
 
 type Tab int
@@ -74,6 +76,9 @@ func RenderTab(state gitstate.State, active Tab, opts Options) string {
 }
 
 func renderTabBody(state gitstate.State, active Tab, opts Options, bodyHeight int) string {
+	if opts.Detail != nil {
+		return detailPanel(opts.Detail, opts.Width, bodyHeight, opts)
+	}
 	switch active {
 	case TabGraph:
 		title := "commit graph"
@@ -112,9 +117,12 @@ func MaxScroll(state gitstate.State, active Tab, opts Options) int {
 	}
 	bodyHeight := tabBodyHeight(opts, footerRows)
 	rows := bodyHeight - 2
+	if opts.Detail != nil {
+		return max(0, len(opts.Detail.Lines)-rows)
+	}
 	switch active {
 	case TabGraph:
-		return max(0, graphTabLineCount(state)-rows)
+		return max(0, len(state.Graph)-rows)
 	case TabFiles:
 		return max(0, len(state.Files)-rows)
 	case TabDiff:
@@ -320,73 +328,72 @@ func nativeStatusBar(opts Options) string {
 
 func footerLines(active Tab, opts Options) []string {
 	if opts.Selecting {
-		items := []string{"drag to select text", "v:back", "q:quit"}
-		lines := wrapFooterItems("[paused]", items, opts.Width)
-		for i, line := range lines {
-			lines[i] = color(opts, line, yellow)
-		}
-		return lines
+		return []string{color(opts, truncate("[paused] v:back  drag to select text", opts.Width), yellow)}
 	}
-	lines := wrapFooterItems("[keys]", tabKeyItems(active, opts), opts.Width)
-	for i, line := range lines {
-		lines[i] = color(opts, line, dim)
+	items := tabKeyItems(active, opts)
+	lines := wrapFooterItems("[keys]", items, opts.Width)
+	for i := range lines {
+		lines[i] = color(opts, truncate(lines[i], opts.Width), dim)
 	}
-	if opts.Notice == "" {
-		return lines
+	if opts.Notice != "" {
+		lines = append([]string{color(opts, truncate("[notice] "+safeText(opts.Notice), opts.Width), yellow)}, lines...)
 	}
-
-	notice := wrapFooterText("[notice] "+opts.Notice, opts.Width)
-	out := make([]string, 0, len(notice)+len(lines))
-	for _, line := range notice {
-		out = append(out, color(opts, line, yellow))
-	}
-	return append(out, lines...)
+	return lines
 }
 
 func tabKeyItems(active Tab, opts Options) []string {
-	compact := opts.Width < 100
-	switch active {
-	case TabOverview:
-		if compact {
-			return []string{"left/right:tabs", "1-8", "t:native", "v", "?", "r", "q"}
+	if d := opts.Detail; d != nil {
+		items := []string{"Esc:back", "j/k:scroll", "y:copy"}
+		if d.Commit {
+			items = append(items, "n/p:commit")
 		}
-		return []string{"left/right:tabs", "1-8:jump", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
-	case TabGraph:
-		mode := "a --all"
-		if opts.GraphAll {
-			mode = "a normal"
+		if d.Mixed {
+			items = append(items, "s:toggle")
 		}
-		if compact {
-			return []string{strings.ReplaceAll(mode, " ", ":"), "j/k", "d/u", "f/b", "left/right:tabs", "t:native", "v", "?", "r", "q"}
-		}
-		return []string{strings.ReplaceAll(mode, " ", ":"), "j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
-	case TabDiff:
-		if compact {
-			return []string{"y:wt", "i:stg", "a:full", "s:toggle", "j/k", "d/u", "f/b", "left/right:tabs", "v", "?", "r", "q"}
-		}
-		return []string{"y:copy-worktree", "i:copy-staged", "a:copy-full", "s:toggle", "j/k:line", "d/u:half", "f/b:page", "left/right:tabs", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
-	case TabHelp:
-		if compact {
-			return []string{"j/k", "d/u", "f/b", "left/right", "1-8", "v", "q"}
-		}
-		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "1-8:jump", "m:mouse", "v:pause", "q:quit"}
-	default:
-		if compact {
-			return []string{"j/k", "d/u", "f/b", "left/right:tabs", "t:native", "v", "?", "r", "q"}
-		}
-		return []string{"j/k:line", "d/u:half", "f/b:page", "home/end:edge", "left/right:tabs", "t:native", "m:mouse", "v:pause", "?:help", "r:refresh", "q:quit"}
+		return append(items, "?:help", "q:quit")
 	}
+	var items []string
+	switch active {
+	case TabOverview, TabGraph, TabFiles:
+		items = []string{"j/k:select", "Enter:diff", "c:compare"}
+		if active == TabGraph {
+			if opts.GraphAll {
+				items = append(items, "a:normal")
+			} else {
+				items = append(items, "a:--all")
+			}
+		}
+		if active == TabOverview && CanPreview(opts) {
+			items = append(items, "p:preview")
+		}
+		if opts.Width >= 78 {
+			mouse := "m:mouse"
+			if opts.Mouse {
+				mouse = "m:release"
+			}
+			items = append(items, mouse, "v:pause")
+		}
+	case TabDiff:
+		items = []string{"s:toggle", "y:copy-worktree", "i:copy-staged", "a:copy-full"}
+		if opts.Width < 80 {
+			items = []string{"s:toggle", "y:wt", "i:stg", "a:full"}
+		}
+	case TabHelp:
+		return []string{"Esc:back", "j/k:scroll", "q:quit"}
+	default:
+		items = []string{"j/k:scroll", "c:compare", "t:native"}
+	}
+	return append(items, "?:help", "q:quit")
 }
 
 func nativeStatusFooterLines(opts Options) []string {
-	if opts.Selecting || opts.Notice != "" {
+	if opts.Selecting {
 		return footerLines(TabOverview, opts)
 	}
-	lines := wrapFooterItems("[keys]", []string{"t:back", "r:refresh", "q:quit"}, opts.Width)
-	for i, line := range lines {
-		lines[i] = color(opts, line, dim)
+	if opts.Notice != "" {
+		return []string{truncate(safeText(opts.Notice), opts.Width)}
 	}
-	return lines
+	return wrapFooterItems("[keys]", []string{"t:back", "v:pause", "r:refresh", "q:quit"}, opts.Width)
 }
 
 func wrapFooterItems(label string, items []string, width int) []string {
@@ -408,29 +415,6 @@ func wrapFooterItems(label string, items []string, width int) []string {
 		}
 		lines = append(lines, current)
 		current = indent + item
-	}
-	lines = append(lines, current)
-	return lines
-}
-
-func wrapFooterText(text string, width int) []string {
-	if visibleLen(text) <= width {
-		return []string{text}
-	}
-	words := strings.Fields(text)
-	if len(words) == 0 {
-		return nil
-	}
-	var lines []string
-	current := words[0]
-	for _, word := range words[1:] {
-		part := " " + word
-		if visibleLen(current)+visibleLen(part) <= width {
-			current += part
-			continue
-		}
-		lines = append(lines, current)
-		current = word
 	}
 	lines = append(lines, current)
 	return lines
@@ -601,9 +585,11 @@ func overviewRows(state gitstate.State, opts Options, height int) []overviewRow 
 		add(color(opts, fmt.Sprintf("! %d warnings  ", len(state.Warnings))+safeText(state.Warnings[0]), yellow), -1)
 	}
 	if height-len(rows) >= 6 {
+		item := -1
 		summary := fmt.Sprintf("stash %d  tags %d", len(state.Stashes), len(state.Tags))
 		comparison := state.Comparison
 		if comparison.Base != "" && state.Branch != comparison.Base {
+			item = CompareRow
 			summary = comparisonSummary(comparison, opts) + "   " + summary
 		} else {
 			locals := 0
@@ -617,9 +603,9 @@ func overviewRows(state gitstate.State, opts Options, height int) []overviewRow 
 				summary += "  latest " + state.Tags[0].Name
 			}
 		}
-		add(summary, -1)
+		add(summary, item)
 	}
-	files := prioritizedFiles(state.Files)
+	files := PrioritizedFiles(state.Files)
 	commits := state.Recent
 	room := max(0, height-len(rows)-2)
 	frows := min(len(files), max(room/2, room-len(commits)))
@@ -668,15 +654,6 @@ func cursorLine(line string, i int, opts Options) string {
 	return "  " + line
 }
 
-func overview(state gitstate.State, opts Options, height int) string {
-	rows := overviewRows(state, opts, height)
-	lines := make([]string, len(rows))
-	for i, row := range rows {
-		lines[i] = row.text
-	}
-	return strings.Join(lines, "\n")
-}
-
 func attentionLines(state gitstate.State, opts Options) []string {
 	if !state.Operation.InProgress && state.Counts.Conflicted == 0 {
 		return nil
@@ -712,72 +689,21 @@ func attentionLines(state gitstate.State, opts Options) []string {
 	return lines
 }
 
-func graphLineCount(state gitstate.State) int {
+func graphScrollPanel(title string, state gitstate.State, width, height int, opts Options) string {
 	if len(state.Graph) == 0 {
-		return 1
+		return panel(title, []string{"no commits yet"}, width, height, opts)
 	}
-	return len(state.Graph)
-}
-
-func graphLineAt(state gitstate.State, width, index int, opts Options) string {
-	if len(state.Graph) == 0 {
-		return color(opts, "no commits yet", dim)
+	selected := -1
+	if opts.Cursor >= 0 && opts.Cursor < len(state.Commits) {
+		selected = state.Commits[opts.Cursor].Row
 	}
-	if index < 0 || index >= len(state.Graph) {
-		return ""
-	}
-	return colorGraph(truncate(safeText(state.Graph[index]), width), opts)
-}
-
-func graphTabLines(state gitstate.State, width int, opts Options) []string {
-	lines := make([]string, 0, graphTabLineCount(state))
-	for i := 0; i < graphTabLineCount(state); i++ {
-		lines = append(lines, graphTabLineAt(state, width, i, opts))
-	}
-	return lines
-}
-
-func graphTabLineCount(state gitstate.State) int {
-	return 3 + graphLineCount(state)
-}
-
-func graphTabLineAt(state gitstate.State, width, index int, opts Options) string {
-	if opts.GraphAll {
-		switch index {
-		case 0:
-			return color(opts, truncate("mode: detailed --all", width), yellow)
-		case 1:
-			return color(opts, truncate("press a to return to normal branch graph", width), dim)
-		case 2:
-			return ""
+	return scrollPanelFromSource(title, len(state.Graph), func(row int) string {
+		prefix := "  "
+		if opts.Interactive && row == selected {
+			prefix = color(opts, "> ", cyanBold)
 		}
-	} else {
-		switch index {
-		case 0:
-			return color(opts, truncate("mode: normal branch graph", width), cyanBold)
-		case 1:
-			return color(opts, truncate("press a to show detailed --all graph, including stash/internal refs", width), yellow)
-		case 2:
-			return ""
-		}
-	}
-	return graphLineAt(state, width, index-3, opts)
-}
-
-func graphScrollPanel(title string, state gitstate.State, width, maxHeight int, opts Options) string {
-	lineWidth := width - 4
-	return scrollPanelFromSource(title, graphTabLineCount(state), func(index int) string {
-		return graphTabLineAt(state, lineWidth, index, opts)
-	}, width, maxHeight, opts)
-}
-
-func diffLines(state gitstate.State, width int, opts Options) []string {
-	diff, mode, next := selectedDiff(state, opts)
-	lines := make([]string, 0, diffDisplayLineCount(diff))
-	for i := 0; i < diffDisplayLineCount(diff); i++ {
-		lines = append(lines, diffLineAt(diff, mode, next, width, i, opts))
-	}
-	return lines
+		return prefix + colorGraph(truncate(safeText(state.Graph[row]), width-6), opts)
+	}, width, height, opts)
 }
 
 func selectedDiff(state gitstate.State, opts Options) ([]string, string, string) {
@@ -826,7 +752,7 @@ func diffLineAt(diff []string, mode, next string, width, index int, opts Options
 	if diffIndex < 0 || diffIndex >= len(diff) {
 		return ""
 	}
-	return colorDiffLine(truncate(safeText(strings.ReplaceAll(diff[diffIndex], "\t", "    ")), width), opts)
+	return diffText(diff[diffIndex], width, opts)
 }
 
 func diffTogglePrompt(next string, opts Options) string {
@@ -846,13 +772,16 @@ func fileLines(state gitstate.State, width int, opts Options) []string {
 		return []string{color(opts, "no file changes", green)}
 	}
 	lines := make([]string, len(state.Files))
-	for i, file := range prioritizedFiles(state.Files) {
+	for i, file := range PrioritizedFiles(state.Files) {
 		lines[i] = cursorLine(fileLine(file, width-2, opts), i, opts)
 	}
 	return lines
 }
 
-func prioritizedFiles(files []gitstate.File) []gitstate.File {
+func PrioritizedFiles(files []gitstate.File) []gitstate.File {
+	if sort.SliceIsSorted(files, func(i, j int) bool { return filePriority(files[i]) < filePriority(files[j]) }) {
+		return files
+	}
 	out := append([]gitstate.File(nil), files...)
 	sort.SliceStable(out, func(i, j int) bool {
 		return filePriority(out[i]) < filePriority(out[j])
@@ -1065,7 +994,14 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"m         toggle mouse clicks and wheel scrolling (off by default)",
 		"v         pause refresh and release the mouse for text selection",
 		"q         quit",
-		"j/k       scroll graph and diff by one line",
+		"j/k       select a file or commit, or scroll a diff",
+		"Enter     open selected diff (or click a row with mouse enabled)",
+		"Esc       go back to the same selection",
+		"n/p       next / previous commit in a commit diff",
+		"p         toggle overview preview at 120+ columns",
+		"c         compare committed changes with main from the merge base",
+		"y         copy the open detail or comparison diff",
+		"s         switch staged/worktree for a file changed in both",
 		"d/u       scroll graph and diff by half a page",
 		"f/b       scroll graph and diff by one page",
 		"page keys scroll graph and diff by one page",
@@ -1080,7 +1016,7 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"r         refresh immediately",
 		"",
 		color(opts, "views", cyanBold),
-		"overview  sync, workspace, changed files, and recent graph",
+		"overview  sync, changed files, and recent commits on HEAD",
 		"diff      current staged and worktree patch",
 		"graph     normal graph; press a for detailed --all graph",
 		"files     index and worktree changes",
