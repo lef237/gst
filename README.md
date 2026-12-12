@@ -99,9 +99,13 @@ views are:
 
 ## What It Shows
 
-- `sync`: the relationship between the current local branch and its upstream
-- `workspace`: staged, modified, untracked, and conflicted file counts
-  rendered as compact dashboard meters
+- `overview`: current branch, upstream distance, stashes, tags, workspace
+  counts, changed files with line statistics, and recent commits on HEAD
+- On topic branches, the overview also summarizes committed changes since
+  the merge base with local `main` (or `origin/main` if local `main` is absent).
+  Remote-tracking information comes from the last fetch.
+- A file changed both in the index and on disk counts as one file. Its
+  separate line statistics are marked `S` (staged) and `W` (worktree).
 - `commit graph`: recent commits across local and remote refs; graph view can
   toggle a detailed `--all` graph with `a` and scroll through older commits
 - `changed files`: a compact list of working tree and index changes with

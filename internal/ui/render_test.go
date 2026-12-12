@@ -295,7 +295,7 @@ func TestRenderNarrowOverviewFitsWidth(t *testing.T) {
 	}
 }
 
-func TestRenderNarrowOverviewKeepsMetersVisible(t *testing.T) {
+func TestRenderNarrowOverviewKeepsChangesVisible(t *testing.T) {
 	state := gitstate.State{
 		RepoRoot: "/repo",
 		Branch:   "feature",
@@ -308,7 +308,7 @@ func TestRenderNarrowOverviewKeepsMetersVisible(t *testing.T) {
 
 	out := RenderTab(state, TabOverview, Options{Width: 50, Height: 18, Interactive: false})
 	assertFits(t, out, 50, 18)
-	for _, want := range []string{"changes    1", "worktree", "[##################]", "WORKTREE"} {
+	for _, want := range []string{"Changes  1 file", "1 modified", "WORKTREE"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("narrow overview missing %q:\n%s", want, out)
 		}
@@ -366,14 +366,29 @@ func TestFileLinesPrioritizeConflicts(t *testing.T) {
 	}
 }
 
-func TestWorkspaceLinesRenderMeters(t *testing.T) {
-	state := gitstate.State{Counts: gitstate.Counts{Staged: 2, Modified: 1, Untracked: 1}}
-	lines := workspaceLines(state, Options{})
-	out := strings.Join(lines, "\n")
-	for _, want := range []string{"changes    4", "staged       2", "worktree     1", "untracked    1", "[#########.........]"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("workspace meters missing %q:\n%s", want, out)
+func TestOverviewFitsBothListsAndCountsUniqueFiles(t *testing.T) {
+	state := gitstate.State{Head: "1234567", Branch: "blog", Upstream: "origin/blog", Ahead: 2, Stashes: []gitstate.Stash{{}}, Counts: gitstate.Counts{Staged: 1, Modified: 1},
+		Files:      []gitstate.File{{Path: "a.go", Status: "MM", Kind: "staged+worktree", Staged: gitstate.Stat{Known: true, Added: 3}, Worktree: gitstate.Stat{Known: true, Deleted: 4}}},
+		Recent:     []gitstate.Commit{{Short: "1234567", Subject: "show the subject first"}},
+		Comparison: gitstate.Comparison{Base: "main", Head: "1234567", Files: 2, Added: 50, Deleted: 20, Commits: 1}}
+	for _, width := range []int{80, 120} {
+		out := Render(state, Options{Width: width, Height: 24, Interactive: true})
+		assertFits(t, out, width, 24)
+		for _, want := range []string{"2 ahead", "1 file", "stash 1", "main...HEAD", "2 files", "+50 -20", "a.go", "S +3 -0  W +0 -4", "show the subject first"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q: %s", want, out)
+			}
 		}
+	}
+}
+
+func TestFileListIncludesAllChanges(t *testing.T) {
+	state := gitstate.State{Files: make([]gitstate.File, 40)}
+	state.Files[39].Path = "last.txt"
+	opts := Options{Width: 80, Height: 12, Interactive: true, Scroll: 39, Cursor: 39}
+	out := RenderTab(state, TabFiles, opts)
+	if !strings.Contains(out, "last.txt") {
+		t.Fatal(out)
 	}
 }
 
