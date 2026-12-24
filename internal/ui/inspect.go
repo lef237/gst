@@ -14,7 +14,7 @@ type Detail struct {
 
 func CompareTitle(c gitstate.Comparison) string {
 	if c.Head == "" || c.Problem != "" {
-		return "compare with main"
+		return "compare"
 	}
 	return comparisonSummary(c, Options{}) + "  (committed only)"
 }

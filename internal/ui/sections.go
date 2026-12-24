@@ -159,7 +159,7 @@ func recentTags(state gitstate.State, opts Options) []string {
 }
 
 // unpushed lists the files of the commits that only exist here. A branch without
-// an upstream has no fixed push target, so it is measured from main instead.
+// an upstream has no fixed push target, so it is measured from the default branch.
 func unpushed(state gitstate.State) (string, []gitstate.FileStat) {
 	c := state.Comparison
 	switch {

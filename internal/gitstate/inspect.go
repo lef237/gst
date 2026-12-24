@@ -2,7 +2,9 @@ package gitstate
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,7 +41,7 @@ func parseHistory(out string) ([]string, []Commit) {
 }
 
 // collectRecent reads the history that explains where HEAD stands: its own
-// commits, the upstream it is pushed to and the main branch it started from.
+// commits, the upstream it is pushed to and the default branch it started from.
 func collectRecent(ctx context.Context, root string, state *State, limit int) ([]string, []Commit, error) {
 	revs := []string{state.headOID}
 	sides := map[string]byte{}
@@ -55,7 +57,7 @@ func collectRecent(ctx context.Context, root string, state *State, limit int) ([
 			}
 		}
 	}
-	if _, ref := mainRef(state.Refs); ref != "" {
+	if _, ref, err := comparisonBase(state); err == nil {
 		revs = append(revs, ref)
 	}
 	args := []string{"log", "--graph", "--decorate=short", "--no-color", "--no-show-signature", historyFormat, "--date-order", "-n", strconv.Itoa(limit)}
@@ -152,7 +154,7 @@ func collectHeadFiles(ctx context.Context, root, oid string) ([]FileStat, error)
 }
 
 // collectOutgoing lists the files a push would change. Like the comparison with
-// main it starts at the merge base, which leaves out commits still to be pulled.
+// the default branch it starts at the merge base, which leaves out commits still to be pulled.
 func collectOutgoing(ctx context.Context, root, head string) ([]FileStat, error) {
 	base, err := gitWithAllowedExitCodes(ctx, root, []int{1}, "merge-base", "@{upstream}", head)
 	if base = strings.TrimSpace(base); err != nil || base == "" {
@@ -168,31 +170,40 @@ type Comparison struct {
 	Problem                        string
 }
 
-// mainRef prefers the local main and falls back to the last fetched one.
-func mainRef(refs []Ref) (name, ref string) {
-	for _, r := range refs {
+// comparisonBase picks what HEAD is measured from: the default branch, or on the
+// default branch itself the upstream it is pushed to.
+func comparisonBase(state *State) (name, ref string, err error) {
+	has := func(name string, remote bool) bool {
+		return slices.ContainsFunc(state.Refs, func(r Ref) bool { return r.Remote == remote && r.Name == name })
+	}
+	for _, branch := range []string{state.remoteDefault, "main", "master"} {
+		if branch == "" {
+			continue
+		}
+		current, tracked := state.Branch == branch, "origin/"+branch
 		switch {
-		case !r.Remote && r.Name == "main":
-			name, ref = "main", "refs/heads/main"
-		case r.Remote && r.Name == "origin/main" && ref == "":
-			name, ref = "origin/main", "refs/remotes/origin/main"
+		case current && state.Upstream != "" && !state.UpstreamGone:
+			return state.Upstream, "@{upstream}", nil
+		case !current && has(branch, false):
+			return branch, "refs/heads/" + branch, nil
+		case has(tracked, true):
+			return tracked, "refs/remotes/" + tracked, nil
+		case current:
+			return "", "", fmt.Errorf("%s has no upstream to compare with", branch)
 		}
 	}
-	return name, ref
+	return "", "", errors.New("no default branch to compare with: origin/HEAD, main and master are missing")
 }
 
-func compareMain(ctx context.Context, root, head, branch string, refs []Ref) Comparison {
+func compareBase(ctx context.Context, root string, state *State) Comparison {
+	head := state.headOID
 	c := Comparison{Head: head}
-	var ref string
-	c.Base, ref = mainRef(refs)
-	if ref == "" {
-		c.Problem = "main and origin/main are unavailable locally"
+	name, ref, err := comparisonBase(state)
+	if err != nil {
+		c.Problem = err.Error()
 		return c
 	}
-	if branch == "main" && c.Base == "main" {
-		c.MergeBase = head
-		return c
-	}
+	c.Base = name
 	base, err := git(ctx, root, "merge-base", ref, head)
 	if err != nil {
 		c.Problem = "no merge base available with " + c.Base

@@ -304,7 +304,10 @@ func attentionLines(state gitstate.State, opts Options) []string {
 // by importance, and the last ones are dropped when the terminal is narrow.
 func statusStrip(state gitstate.State, opts Options) (string, int) {
 	c := state.Comparison
-	compare := c.Base != "" && c.Head != "" && state.Branch != c.Base
+	// The default branch is compared with its upstream, which the distance to the
+	// upstream already covers.
+	available := c.Base != "" && c.Head != ""
+	compare := available && c.Base != state.Upstream
 	segments := func(full bool) []string {
 		out := []string{syncSummary(state, opts)}
 		switch {
@@ -343,7 +346,7 @@ func statusStrip(state gitstate.State, opts Options) (string, int) {
 		parts = parts[:len(parts)-1]
 	}
 	item := -1
-	if compare && len(parts) > 1 {
+	if available && (!compare || len(parts) > 1) {
 		item = CompareRow
 	}
 	return strings.Join(parts, gap), item

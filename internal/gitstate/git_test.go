@@ -1008,6 +1008,82 @@ func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
 	}
 }
 
+func TestComparisonBase(t *testing.T) {
+	local := func(names ...string) (refs []Ref) {
+		for _, name := range names {
+			refs = append(refs, Ref{Name: name, Remote: strings.HasPrefix(name, "origin/")})
+		}
+		return refs
+	}
+	for _, tt := range []struct {
+		name  string
+		state State
+		base  string
+		ref   string
+	}{
+		{"local main", State{Branch: "topic", Refs: local("main", "master", "origin/main")}, "main", "refs/heads/main"},
+		{"fetched main", State{Branch: "topic", Refs: local("origin/main")}, "origin/main", "refs/remotes/origin/main"},
+		{"master", State{Branch: "topic", Refs: local("master")}, "master", "refs/heads/master"},
+		{"origin/HEAD wins", State{Branch: "topic", remoteDefault: "develop", Refs: local("main", "develop")}, "develop", "refs/heads/develop"},
+		{"origin/HEAD without local", State{Branch: "topic", remoteDefault: "develop", Refs: local("main", "origin/develop")}, "origin/develop", "refs/remotes/origin/develop"},
+		{"main is not the default", State{Branch: "main", Upstream: "origin/main", remoteDefault: "develop", Refs: local("main", "develop", "origin/main")}, "develop", "refs/heads/develop"},
+		{"default to upstream", State{Branch: "main", Upstream: "fork/main", Refs: local("main", "origin/main")}, "fork/main", "@{upstream}"},
+		{"default without upstream", State{Branch: "main", Refs: local("main", "origin/main")}, "origin/main", "refs/remotes/origin/main"},
+		{"default with lost upstream", State{Branch: "main", Upstream: "fork/main", UpstreamGone: true, Refs: local("main")}, "", ""},
+		{"unknown default", State{Branch: "topic", Refs: local("topic", "trunk")}, "", ""},
+	} {
+		base, ref, err := comparisonBase(&tt.state)
+		if base != tt.base || ref != tt.ref || (err != nil) != (tt.base == "") {
+			t.Errorf("%s: got %q %q %v, want %q %q", tt.name, base, ref, err, tt.base, tt.ref)
+		}
+	}
+}
+
+func TestCompareFollowsRemoteDefaultBranch(t *testing.T) {
+	origin := initTestRepo(t)
+	runGit(t, origin, "config", "user.email", "a@example.com")
+	runGit(t, origin, "config", "user.name", "a")
+	runGit(t, origin, "symbolic-ref", "HEAD", "refs/heads/develop")
+	runGit(t, origin, "commit", "-q", "--allow-empty", "-m", "first")
+	runGit(t, origin, "branch", "main")
+
+	root := filepath.Join(t.TempDir(), "clone")
+	runGit(t, origin, "clone", "-q", origin, root)
+	runGit(t, root, "config", "user.email", "a@example.com")
+	runGit(t, root, "config", "user.name", "a")
+	commit := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, root, "add", name)
+		runGit(t, root, "commit", "-qm", name)
+	}
+	compare := func() Comparison {
+		t.Helper()
+		s, err := Collect(context.Background(), root, Options{})
+		if err != nil || len(s.Warnings) != 0 {
+			t.Fatalf("collect: %v %v", err, s.Warnings)
+		}
+		if slices.ContainsFunc(s.Refs, func(r Ref) bool { return strings.Contains(r.Name, "HEAD") || r.Name == "origin" }) {
+			t.Fatalf("origin/HEAD is not a branch: %v", s.Refs)
+		}
+		return s.Comparison
+	}
+	if c := compare(); c.Base != "origin/develop" || c.Commits != 0 || c.Problem != "" {
+		t.Fatalf("in sync: %+v", c)
+	}
+	commit("unpushed")
+	if c := compare(); c.Base != "origin/develop" || c.Commits != 1 || c.Files != 1 {
+		t.Fatalf("on the default branch: %+v", c)
+	}
+	runGit(t, root, "checkout", "-q", "-b", "topic")
+	commit("topic")
+	if c := compare(); c.Base != "develop" || c.Commits != 1 || len(c.Stats) != 1 || c.Stats[0].Name != "topic" {
+		t.Fatalf("on a topic branch: %+v", c)
+	}
+}
+
 func TestOutgoingListsOnlyFilesToPush(t *testing.T) {
 	root := initTestRepo(t)
 	runGit(t, root, "config", "user.email", "a@example.com")

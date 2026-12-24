@@ -38,8 +38,9 @@ type State struct {
 	HeadDiff     []string
 	Graph        []string
 	Commits      []Commit
-	// RecentGraph covers only HEAD, its upstream and main, so that commits on
-	// unrelated branches never push the current position out of the overview.
+	// RecentGraph covers only HEAD, its upstream and the default branch, so that
+	// commits on unrelated branches never push the current position out of the
+	// overview.
 	RecentGraph []string
 	Recent      []Commit
 	// HeadFiles are the files changed by the current commit.
@@ -48,12 +49,14 @@ type State struct {
 	Outgoing   []FileStat
 	Comparison Comparison
 	headOID    string
-	Refs       []Ref
-	Tags       []Tag
-	Remotes    []Remote
-	Stashes    []Stash
-	Warnings   []string
-	Operation  Operation
+	// remoteDefault is the branch origin/HEAD points to, if it is known.
+	remoteDefault string
+	Refs          []Ref
+	Tags          []Tag
+	Remotes       []Remote
+	Stashes       []Stash
+	Warnings      []string
+	Operation     Operation
 }
 
 type Counts struct {
@@ -180,7 +183,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 		}
 	})
 	run(func() {
-		if out, err := git(ctx, root, "for-each-ref", "refs/heads", "refs/remotes", "--format=%(refname)%09%(refname:short)%09%(objectname:short)%09%(committerdate:relative)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(committerdate:unix)"); err == nil {
+		if out, err := git(ctx, root, "for-each-ref", "refs/heads", "refs/remotes", "--format=%(refname)%09%(refname:short)%09%(objectname:short)%09%(committerdate:relative)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(committerdate:unix)%09%(symref)"); err == nil {
 			refsOut, refsOK = out, true
 		} else {
 			warn(err)
@@ -226,6 +229,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 	}
 	if refsOK {
 		state.Refs = parseRefs(refsOut, state.Branch)
+		state.remoteDefault = parseRemoteDefault(refsOut)
 	}
 
 	if state.headOID != "" {
@@ -256,7 +260,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 			})
 		}
 		run(func() {
-			state.Comparison = compareMain(ctx, root, state.headOID, state.Branch, state.Refs)
+			state.Comparison = compareBase(ctx, root, &state)
 		})
 		wg.Wait()
 	}
@@ -589,8 +593,8 @@ func classifyXY(xy string) string {
 func parseRefs(out, current string) []Ref {
 	var refs []Ref
 	for _, line := range nonEmptyLines(out) {
-		parts := strings.SplitN(line, "\t", 7)
-		for len(parts) < 7 {
+		parts := strings.SplitN(line, "\t", 8)
+		for len(parts) < 8 {
 			parts = append(parts, "")
 		}
 		fullName := parts[0]
@@ -635,6 +639,18 @@ func parseRefs(out, current string) []Ref {
 		return refs[i].Name < refs[j].Name
 	})
 	return refs
+}
+
+// parseRemoteDefault reads the default branch that git clone records in
+// origin/HEAD. Git leaves the ref out once its target is gone.
+func parseRemoteDefault(out string) string {
+	for _, line := range nonEmptyLines(out) {
+		parts := strings.Split(line, "\t")
+		if len(parts) == 8 && parts[0] == "refs/remotes/origin/HEAD" {
+			return strings.TrimPrefix(parts[7], "refs/remotes/origin/")
+		}
+	}
+	return ""
 }
 
 func parseTags(out string) []Tag {

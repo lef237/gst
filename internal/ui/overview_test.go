@@ -99,6 +99,23 @@ func TestSyncSummary(t *testing.T) {
 	}
 }
 
+func TestStripNamesTheBaseOnlyOnce(t *testing.T) {
+	s := gitstate.State{Head: "a", Branch: "main", Upstream: "origin/main", Ahead: 2}
+	s.Comparison = gitstate.Comparison{Base: "origin/main", Head: "a", Commits: 2, Files: 1}
+	opts := Options{Width: 120}
+	if text, item := statusStrip(s, opts); strings.Count(text, "origin/main") != 1 || item != CompareRow {
+		t.Fatalf("%q %d", text, item)
+	}
+	s.Branch, s.Upstream = "topic", "origin/topic"
+	if text, item := statusStrip(s, opts); !strings.Contains(text, "origin/main +2 commits") || item != CompareRow {
+		t.Fatalf("%q %d", text, item)
+	}
+	s.Comparison = gitstate.Comparison{Head: "a", Problem: "nothing to compare"}
+	if text, item := statusStrip(s, opts); strings.Contains(text, "nothing") || item != -1 {
+		t.Fatalf("%q %d", text, item)
+	}
+}
+
 func TestChangeBar(t *testing.T) {
 	for _, tt := range []struct {
 		added, deleted, most int

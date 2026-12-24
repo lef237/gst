@@ -7,8 +7,8 @@ Use it where you would type `git status`. The overview shows what is staged,
 what is not, how far you are from the upstream, and where you are in the graph.
 
 Select a file or commit with `j` / `k`, and press `Enter` to inspect the diff.
-Press `Esc` to return to the same row. To review the current branch against
-`main`, press `c`.
+Press `Esc` to return to the same row. To review everything the current branch
+adds, press `c`.
 
 ```text
 project  feature/login @ 10fcb01
@@ -97,18 +97,19 @@ default. Use `--once` for a single snapshot.
 
 - **Position**: `pull 1  <|>>  2 push` draws the commits to pull on the left and
   the commits to push on the right. The rest of the line shows the commits since
-  `main`, stashes, the latest tag and the number of local branches. A narrow
-  terminal drops items from the right.
+  the default branch, stashes, the latest tag and the number of local branches.
+  A narrow terminal drops items from the right.
 - **Changes**: files are grouped like `git status`. A file with staged and
   unstaged edits appears in both groups but counts as one file. When the list is
   too long, every group keeps its heading and its total.
 - **Bars**: `+` and `-` show the size of each change. The scale is compressed so
   that small edits stay readable next to a lockfile.
 - **Commit graph**: `^` marks commits to push and `v` marks commits to pull. The
-  graph covers HEAD, its upstream and `main`, and opens around HEAD.
+  graph covers HEAD, its upstream and the default branch, and opens around HEAD.
 - **Free rows**: when changes leave room, the overview adds the files a push would
   send, recent branches with their distance to the upstream, stashes, the last
-  commit and tags. A branch without an upstream lists its files since `main`.
+  commit and tags. A branch without an upstream lists its files since the default
+  branch.
 
 At 100 columns or more, changes and the graph sit side by side. Below that they
 are stacked, and changes get the larger share of the rows. At 100 columns and 12
@@ -124,7 +125,7 @@ right.
 | `Esc` | Return to the previous view and selection. |
 | `s` | Switch worktree / staged in Diff or when inspecting a file with both kinds of changes. |
 | `n` / `p` | Move to the next / previous commit while viewing a commit diff. |
-| `c` | Open or close the comparison with main. |
+| `c` | Open or close the comparison with the default branch, or with the upstream on the default branch itself. |
 | `y` | Copy the open detail, comparison or overview preview. |
 | `d` / `u`, `f` / `b` | Move half a page or a full page. Home / End jump to the edges. |
 
@@ -136,18 +137,26 @@ the patch headers hidden in the preview.
 
 For a commit, the diff is relative to its first parent, including for merges.
 The first commit shows all files it introduced. The overview graph covers HEAD,
-its upstream and `main`. The Graph tab also includes the other branches.
+its upstream and the default branch. The Graph tab also includes the other branches.
 
-### Compare with main
+### Compare branches
 
-`c` shows committed changes from the merge base to HEAD, equivalent to
-`git diff main...HEAD`. Changes made only on main after the branches diverged
-are excluded, as are staged and unstaged edits. The commit count covers
-commits reachable from HEAD and absent from main.
+`c` shows the committed changes the current branch adds:
 
-The comparison prefers local `main` and falls back to `origin/main`. It uses
-the last fetched remote state and never fetches. The view explains when
-there is no base branch, no shared history or no commit yet.
+| Current branch | Compared with | Equivalent command |
+| --- | --- | --- |
+| Any other branch | The default branch | `git diff main...HEAD` |
+| The default branch | Its upstream, so you see what a push would send | `git diff origin/main...HEAD` |
+
+Changes made only on the other side after the branches diverged are excluded, as
+are staged and unstaged edits. The commit count covers commits reachable from
+HEAD and absent from the other side.
+
+The default branch is the one `origin/HEAD` points to, which `git clone` records.
+Without it, `gst` looks for `main` and then `master`. The local branch is
+preferred over the one on `origin`. The comparison uses the last fetched remote
+state and never fetches. The view explains when there is nothing to compare with,
+no shared history or no commit yet.
 
 ### Select and copy
 
@@ -177,7 +186,7 @@ Use Tab or the left/right arrows to move between views. Press `?` for help,
 
 | Key | View | Contents |
 | --- | --- | --- |
-| `1` | Overview | Distance to upstream and main, grouped changes, commit graph, stashes and tags |
+| `1` | Overview | Distance to upstream and default branch, grouped changes, commit graph, stashes and tags |
 | `2` | Diff | Worktree and staged patches |
 | `3` | Graph | Local and remote history. Press `a` for the detailed `--all` graph |
 | `4` | Files | All changed files, with conflicts first |

@@ -128,6 +128,8 @@ func (n *navigation) selection(s gitstate.State) (gitstate.DiffRequest, ui.Detai
 			d.Message = "no commits to compare"
 		case c.Problem != "":
 			d.Message = c.Problem
+		case c.Head == c.MergeBase && c.Base == s.Upstream:
+			d.Message = "nothing to push to " + c.Base
 		case c.Head == c.MergeBase || c.Files == 0:
 			d.Message = "no committed changes since the merge base with " + c.Base
 		default:
