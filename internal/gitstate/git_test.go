@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -892,6 +893,12 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 		}
 	}
 	topic, first := recent["change topic"], recent["change root"]
+	if topic.Author == "" || topic.Age == "" {
+		t.Fatalf("author and age: %#v", topic)
+	}
+	if want := []FileStat{{"topic", Stat{Added: 1, Known: true}}}; !slices.Equal(s.HeadFiles, want) {
+		t.Fatalf("head files = %v, want %v", s.HeadFiles, want)
+	}
 	if !topic.Head || topic.Refs != "HEAD -> topic" || recent["change upstream"].Refs != "main" {
 		t.Fatalf("decoration: %#v", s.Recent)
 	}
@@ -917,7 +924,11 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 	runGit(t, root, "add", "topic")
 	runGit(t, root, "commit", "-qm", "edit topic")
 	runGit(t, root, "merge", "--no-ff", "-qm", "merge main", "main")
-	merge := collect().Recent[0]
+	merged := collect()
+	if len(merged.HeadFiles) != 1 || merged.HeadFiles[0].Name != "upstream" {
+		t.Fatalf("files merged into the first parent: %v", merged.HeadFiles)
+	}
+	merge := merged.Recent[0]
 	if got := inspect(DiffRequest{OID: merge.OID}); !strings.Contains(got, "+only on main") || strings.Contains(got, "dirty") {
 		t.Fatalf("first parent: %s", got)
 	}
@@ -967,6 +978,19 @@ func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
 	if !maps.Equal(marks, want) {
 		t.Fatalf("marks = %v, want %v", marks, want)
 	}
+	branch := func(s State, name string) Ref {
+		i := slices.IndexFunc(s.Refs, func(r Ref) bool { return r.Name == name })
+		if i < 0 {
+			t.Fatalf("no branch %s in %v", name, s.Refs)
+		}
+		return s.Refs[i]
+	}
+	if r := branch(s, "topic"); r.Ahead != 1 || r.Behind != 1 || r.Gone || r.Updated == 0 {
+		t.Fatalf("branch distance: %+v", r)
+	}
+	if r := branch(s, "unrelated"); r.Upstream != "" || r.Ahead != 0 || r.Gone {
+		t.Fatalf("branch without upstream: %+v", r)
+	}
 	if len(s.Commits) != 4 {
 		t.Fatalf("the full graph should keep unrelated branches: %v", s.Graph)
 	}
@@ -975,6 +999,9 @@ func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
 	s = collect()
 	if !s.UpstreamGone || s.Upstream != "server" || len(s.Recent) != 2 || s.Recent[0].Unpushed {
 		t.Fatalf("missing upstream: %+v", s)
+	}
+	if !branch(s, "topic").Gone {
+		t.Fatalf("branch should lose its upstream: %+v", s.Refs)
 	}
 }
 

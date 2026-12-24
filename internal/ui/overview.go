@@ -142,6 +142,9 @@ func layoutOverview(state gitstate.State, opts Options, height int) overviewLayo
 		return l
 	}
 	l.left = panelRows(changesTitle(state), changeRows(changes, l.leftWidth-4, height-2, opts), l.leftWidth, height, opts)
+	for _, s := range fitSections(sections(state, l.leftWidth-4, opts), height-len(l.left), 2) {
+		l.left = append(l.left, panelRows(s.title, s.rows, l.leftWidth, len(s.rows)+2, opts)...)
+	}
 	graph, start := graphRows(state, len(changes), rightWidth-4, height-2, opts)
 	l.right = panelRows(graphTitle(state, start, len(graph)), graph, rightWidth, height, opts)
 	return l
@@ -207,7 +210,12 @@ func stackedRows(state gitstate.State, changes []Change, width, height int, opts
 	}
 	graph, start := graphRows(state, len(changes), width, room-1, opts)
 	rows = append(rows, overviewRow{sectionRule(graphTitle(state, start, len(graph)), width, opts), -1})
-	return append(rows, graph...)
+	rows = append(rows, graph...)
+	for _, s := range fitSections(sections(state, width, opts), height-len(rows), 1) {
+		rows = append(rows, overviewRow{sectionRule(s.title, width, opts), -1})
+		rows = append(rows, s.rows...)
+	}
+	return rows
 }
 
 func sectionRule(title string, width int, opts Options) string {
@@ -375,42 +383,41 @@ func changesTitle(state gitstate.State) string {
 	return "changes  " + count(len(state.Files), "file")
 }
 
-// changeColumns aligns the rows. It covers every change, including those out
-// of view, so the columns stay in place while scrolling.
-type changeColumns struct {
+// statColumns aligns a list of files. It has to see every file, including those
+// out of view, so that the columns stay in place while scrolling.
+type statColumns struct {
 	path, added, deleted, most int
 	stats                      bool
 }
 
-func measureChanges(changes []Change) changeColumns {
-	var cols changeColumns
-	for _, c := range changes {
-		cols.path = max(cols.path, visibleLen(c.path()))
-		if s := c.stat(); s.Known {
-			cols.stats = true
-			cols.added = max(cols.added, len(fmt.Sprint(s.Added)))
-			cols.deleted = max(cols.deleted, len(fmt.Sprint(s.Deleted)))
-			cols.most = max(cols.most, s.Added+s.Deleted)
-		}
+func (cols *statColumns) add(path string, s gitstate.Stat) {
+	cols.path = max(cols.path, visibleLen(path))
+	if s.Known {
+		cols.stats = true
+		cols.added = max(cols.added, len(fmt.Sprint(s.Added)))
+		cols.deleted = max(cols.deleted, len(fmt.Sprint(s.Deleted)))
+		cols.most = max(cols.most, s.Added+s.Deleted)
 	}
-	return cols
 }
 
-func changeLine(c Change, cols changeColumns, width int, opts Options) string {
+func changeLine(c Change, cols statColumns, width int, opts Options) string {
 	_, st := c.Group.label()
-	left := color(opts, c.code(), st) + " "
-	room := width - visibleLen(left)
+	return color(opts, c.code(), st) + " " + cols.line(c.path(), c.stat(), width-3, opts)
+}
+
+func (cols statColumns) line(path string, s gitstate.Stat, width int, opts Options) string {
+	if !cols.stats || width < 30 {
+		return truncatePath(path, width)
+	}
 	statWidth := max(len("binary"), cols.added+cols.deleted+3)
-	bar := width >= 43
+	room := width - statWidth - 1
+	bar := width >= 40
 	if bar {
 		room -= barWidth + 1
 	}
-	if !cols.stats || width < 33 {
-		return left + truncatePath(c.path(), width-visibleLen(left))
-	}
-	room = min(room-statWidth-1, cols.path)
-	line := left + padRight(truncatePath(c.path(), room), room) + " "
-	switch s := c.stat(); {
+	room = min(room, cols.path)
+	line := padRight(truncatePath(path, room), room) + " "
+	switch {
 	case !s.Known:
 		return line
 	case s.Binary:
@@ -475,20 +482,17 @@ func changeRows(changes []Change, width, height int, opts Options) []overviewRow
 	if active >= 0 && height <= len(spans) {
 		spans, active = spans[active:active+1], 0
 	}
-	for room := height - len(spans); room > 0; {
-		before := room
-		for i := range spans {
-			s := &spans[(i+max(active, 0))%len(spans)]
-			if room > 0 && s.rows < s.size {
-				s.rows++
-				room--
-			}
-		}
-		if room == before {
-			break
-		}
+	sizes := make([]int, len(spans))
+	for i, s := range spans {
+		sizes[i] = s.size
 	}
-	cols := measureChanges(changes)
+	for i, n := range shareRows(height-len(spans), sizes, max(active, 0)) {
+		spans[i].rows = n
+	}
+	var cols statColumns
+	for _, c := range changes {
+		cols.add(c.path(), c.stat())
+	}
 	var rows []overviewRow
 	for i, s := range spans {
 		offset := 0
@@ -511,6 +515,23 @@ func changeRows(changes []Change, width, height int, opts Options) []overviewRow
 		}
 	}
 	return rows[:min(len(rows), height)]
+}
+
+// shareRows hands out rows one at a time, beginning with first, until the room
+// or the lists run out. Short lists leave their share to the longer ones.
+func shareRows(room int, sizes []int, first int) []int {
+	rows := make([]int, len(sizes))
+	for given := true; given && room > 0; {
+		given = false
+		for i := range sizes {
+			if i = (i + first) % len(sizes); room > 0 && rows[i] < sizes[i] {
+				rows[i]++
+				room--
+				given = true
+			}
+		}
+	}
+	return rows
 }
 
 func graphTitle(state gitstate.State, start, rows int) string {

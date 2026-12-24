@@ -42,14 +42,16 @@ type State struct {
 	// unrelated branches never push the current position out of the overview.
 	RecentGraph []string
 	Recent      []Commit
-	Comparison  Comparison
-	headOID     string
-	Refs        []Ref
-	Tags        []Tag
-	Remotes     []Remote
-	Stashes     []Stash
-	Warnings    []string
-	Operation   Operation
+	// HeadFiles are the files changed by the current commit.
+	HeadFiles  []FileStat
+	Comparison Comparison
+	headOID    string
+	Refs       []Ref
+	Tags       []Tag
+	Remotes    []Remote
+	Stashes    []Stash
+	Warnings   []string
+	Operation  Operation
 }
 
 type Counts struct {
@@ -76,6 +78,10 @@ type Ref struct {
 	Upstream string
 	Remote   bool
 	Current  bool
+	// Ahead, Behind and Gone relate a local branch to its upstream.
+	Ahead, Behind int
+	Gone          bool
+	Updated       int64
 }
 
 type Tag struct {
@@ -172,7 +178,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 		}
 	})
 	run(func() {
-		if out, err := git(ctx, root, "for-each-ref", "refs/heads", "refs/remotes", "--format=%(refname)%09%(refname:short)%09%(objectname:short)%09%(committerdate:relative)%09%(upstream:short)"); err == nil {
+		if out, err := git(ctx, root, "for-each-ref", "refs/heads", "refs/remotes", "--format=%(refname)%09%(refname:short)%09%(objectname:short)%09%(committerdate:relative)%09%(upstream:short)%09%(upstream:track,nobracket)%09%(committerdate:unix)"); err == nil {
 			refsOut, refsOK = out, true
 		} else {
 			warn(err)
@@ -228,6 +234,14 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 				return
 			}
 			state.RecentGraph, state.Recent = graph, commits
+		})
+		run(func() {
+			files, err := collectHeadFiles(ctx, root, state.headOID)
+			if err != nil {
+				warn(err)
+				return
+			}
+			state.HeadFiles = files
 		})
 		run(func() {
 			state.Comparison = compareMain(ctx, root, state.headOID, state.Branch, state.Refs)
@@ -563,8 +577,8 @@ func classifyXY(xy string) string {
 func parseRefs(out, current string) []Ref {
 	var refs []Ref
 	for _, line := range nonEmptyLines(out) {
-		parts := strings.SplitN(line, "\t", 5)
-		for len(parts) < 5 {
+		parts := strings.SplitN(line, "\t", 7)
+		for len(parts) < 7 {
 			parts = append(parts, "")
 		}
 		fullName := parts[0]
@@ -576,6 +590,16 @@ func parseRefs(out, current string) []Ref {
 		if remote && strings.HasSuffix(fullName, "/HEAD") {
 			continue
 		}
+		var ahead, behind int
+		for _, side := range strings.Split(parts[5], ", ") {
+			// for-each-ref never translates these words, unlike git branch.
+			if n, ok := strings.CutPrefix(side, "ahead "); ok {
+				ahead, _ = strconv.Atoi(n)
+			} else if n, ok := strings.CutPrefix(side, "behind "); ok {
+				behind, _ = strconv.Atoi(n)
+			}
+		}
+		updated, _ := strconv.ParseInt(parts[6], 10, 64)
 		refs = append(refs, Ref{
 			Name:     name,
 			Hash:     hash,
@@ -583,6 +607,10 @@ func parseRefs(out, current string) []Ref {
 			Upstream: upstream,
 			Remote:   remote,
 			Current:  !remote && name == current,
+			Ahead:    ahead,
+			Behind:   behind,
+			Gone:     parts[5] == "gone",
+			Updated:  updated,
 		})
 	}
 	sort.SliceStable(refs, func(i, j int) bool {

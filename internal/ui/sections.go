@@ -1,0 +1,167 @@
+package ui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/lef237/gst/internal/gitstate"
+)
+
+// section is a read-only summary that fills rows the overview has left over.
+type section struct {
+	title string
+	rows  []overviewRow
+}
+
+// sections are listed by how much they say about the current work.
+func sections(state gitstate.State, width int, opts Options) []section {
+	var out []section
+	add := func(title string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		rows := make([]overviewRow, len(lines))
+		for i, line := range lines {
+			rows[i] = overviewRow{truncate(line, width), -1}
+		}
+		out = append(out, section{title, rows})
+	}
+	branches := recentBranches(state, opts)
+	add(fmt.Sprintf("branches  %d", len(branches)), branches)
+	add(fmt.Sprintf("stash  %d", len(state.Stashes)), recentStashes(state, opts))
+	title, commit := lastCommit(state, width, opts)
+	add(title, commit)
+	add(fmt.Sprintf("tags  %d", len(state.Tags)), recentTags(state, opts))
+	return out
+}
+
+// fitSections keeps the sections that fit with at least one row each, then
+// lets them share the rest. Every section costs a fixed number of frame rows.
+func fitSections(all []section, height, frame int) []section {
+	n := min(len(all), max(0, height)/(frame+1))
+	all = all[:n]
+	sizes := make([]int, n)
+	for i, s := range all {
+		sizes[i] = len(s.rows)
+	}
+	for i, rows := range shareRows(height-n*frame, sizes, 0) {
+		if s := &all[i]; rows < len(s.rows) {
+			s.title += fmt.Sprintf("  [1-%d]", rows)
+			s.rows = s.rows[:rows]
+		}
+	}
+	return all
+}
+
+// column pads cells to the widest one.
+func column(cells []string) []string {
+	width := 0
+	for _, cell := range cells {
+		width = max(width, visibleLen(cell))
+	}
+	out := make([]string, len(cells))
+	for i, cell := range cells {
+		out[i] = padRight(cell, width)
+	}
+	return out
+}
+
+// recentBranches puts the current branch first and then the latest work.
+func recentBranches(state gitstate.State, opts Options) []string {
+	var refs []gitstate.Ref
+	for _, ref := range state.Refs {
+		if !ref.Remote {
+			refs = append(refs, ref)
+		}
+	}
+	sort.SliceStable(refs, func(i, j int) bool {
+		if refs[i].Current != refs[j].Current {
+			return refs[i].Current
+		}
+		return refs[i].Updated > refs[j].Updated
+	})
+	names, distances := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		names[i] = "  " + truncate(safeText(ref.Name), 28)
+		if ref.Current {
+			names[i] = color(opts, "* "+truncate(safeText(ref.Name), 28), green)
+		}
+		distances[i] = branchDistance(ref, opts)
+	}
+	names, distances = column(names), column(distances)
+	lines := make([]string, len(refs))
+	for i, ref := range refs {
+		lines[i] = names[i] + "  " + distances[i] + "  " + color(opts, ref.Age, dim)
+	}
+	return lines
+}
+
+func branchDistance(ref gitstate.Ref, opts Options) string {
+	switch {
+	case ref.Upstream == "":
+		return color(opts, "no upstream", dim)
+	case ref.Gone:
+		return color(opts, "upstream gone", yellow)
+	case ref.Ahead+ref.Behind == 0:
+		return color(opts, "in sync", green)
+	}
+	var sides []string
+	if ref.Ahead > 0 {
+		sides = append(sides, color(opts, fmt.Sprintf("^%d", ref.Ahead), green))
+	}
+	if ref.Behind > 0 {
+		sides = append(sides, color(opts, fmt.Sprintf("v%d", ref.Behind), magenta))
+	}
+	return strings.Join(sides, " ")
+}
+
+func recentStashes(state gitstate.State, opts Options) []string {
+	names, ages := make([]string, len(state.Stashes)), make([]string, len(state.Stashes))
+	for i, s := range state.Stashes {
+		names[i], ages[i] = color(opts, s.Name, yellow), color(opts, s.Age, dim)
+	}
+	names, ages = column(names), column(ages)
+	lines := make([]string, len(names))
+	for i, s := range state.Stashes {
+		lines[i] = names[i] + "  " + ages[i] + "  " + safeText(s.Message)
+	}
+	return lines
+}
+
+func recentTags(state gitstate.State, opts Options) []string {
+	names, ages := make([]string, len(state.Tags)), make([]string, len(state.Tags))
+	for i, tag := range state.Tags {
+		names[i], ages[i] = color(opts, safeText(tag.Name), cyan), color(opts, tag.Age, dim)
+	}
+	names, ages = column(names), column(ages)
+	lines := make([]string, len(names))
+	for i, tag := range state.Tags {
+		lines[i] = names[i] + "  " + ages[i] + "  " + safeText(tag.Subject)
+	}
+	return lines
+}
+
+func lastCommit(state gitstate.State, width int, opts Options) (string, []string) {
+	for _, c := range state.Recent {
+		if !c.Head {
+			continue
+		}
+		var cols statColumns
+		added, deleted := 0, 0
+		for _, f := range state.HeadFiles {
+			cols.add(safeText(f.Name), f.Stat)
+			added += f.Added
+			deleted += f.Deleted
+		}
+		lines := []string{
+			safeText(c.Subject),
+			color(opts, safeText(c.Author)+"  "+c.Age, dim) + "  " + count(len(state.HeadFiles), "file") + "  " + lineStat(added, deleted, opts),
+		}
+		for _, f := range state.HeadFiles {
+			lines = append(lines, "  "+cols.line(safeText(f.Name), f.Stat, width-2, opts))
+		}
+		return "last commit  " + c.Short, lines
+	}
+	return "", nil
+}

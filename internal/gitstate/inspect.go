@@ -3,16 +3,19 @@ package gitstate
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Never infer a revision from a decorated, truncated graph line. Connector
 // rows have no NUL fields and are deliberately not selectable.
-const historyFormat = "--format=%x00%H%x00%h%x00%s%x00%d"
+const historyFormat = "--format=%x00%H%x00%h%x00%s%x00%d%x00%an%x00%cr"
 
 type Commit struct {
 	OID, Short, Subject string
+	Author, Age         string
 	// Prefix is the graph drawn before the hash, and Refs the decoration.
 	Prefix, Refs string
 	Row          int
@@ -24,10 +27,10 @@ func parseHistory(out string) ([]string, []Commit) {
 	var graph []string
 	var commits []Commit
 	for _, line := range nonEmptyLines(out) {
-		fields := strings.SplitN(line, "\x00", 5)
-		if len(fields) == 5 {
+		fields := strings.SplitN(line, "\x00", 7)
+		if len(fields) == 7 {
 			refs := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(fields[4]), "("), ")")
-			commits = append(commits, Commit{OID: fields[1], Short: fields[2], Subject: fields[3], Prefix: fields[0], Refs: refs, Row: len(graph)})
+			commits = append(commits, Commit{OID: fields[1], Short: fields[2], Subject: fields[3], Author: fields[5], Age: fields[6], Prefix: fields[0], Refs: refs, Row: len(graph)})
 			line = fields[0] + fields[2] + " " + fields[3] + fields[4]
 		}
 		graph = append(graph, line)
@@ -104,6 +107,40 @@ func parseStats(raw string, stats map[string]Stat) {
 		deleted, _ := strconv.Atoi(fields[1])
 		stats[name] = Stat{Added: added, Deleted: deleted, Binary: fields[0] == "-", Known: true}
 	}
+}
+
+type FileStat struct {
+	Name string
+	Stat
+}
+
+// A commit never changes, so the files of the current one are read once
+// instead of on every refresh.
+var headFiles struct {
+	sync.Mutex
+	root, oid string
+	files     []FileStat
+}
+
+func collectHeadFiles(ctx context.Context, root, oid string) ([]FileStat, error) {
+	headFiles.Lock()
+	defer headFiles.Unlock()
+	if headFiles.root == root && headFiles.oid == oid {
+		return headFiles.files, nil
+	}
+	out, err := git(ctx, root, "show", "--format=", "--numstat", "-z", "--root", "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes", "--no-show-signature", oid, "--")
+	if err != nil {
+		return nil, err
+	}
+	stats := map[string]Stat{}
+	parseStats(out, stats)
+	files := make([]FileStat, 0, len(stats))
+	for name, stat := range stats {
+		files = append(files, FileStat{name, stat})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	headFiles.root, headFiles.oid, headFiles.files = root, oid, files
+	return files, nil
 }
 
 type Comparison struct {

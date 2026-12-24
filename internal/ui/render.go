@@ -825,6 +825,7 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"overview  distance to upstream and main, changes, and a commit graph",
 		"          ^ marks commits to push, v marks commits to pull",
 		"          the graph covers HEAD, its upstream and main",
+		"          free rows show branches, stashes, the last commit and tags",
 		"diff      current staged and worktree patch",
 		"graph     normal graph; press a for detailed --all graph",
 		"files     index and worktree changes",
