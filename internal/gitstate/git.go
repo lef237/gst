@@ -43,7 +43,9 @@ type State struct {
 	RecentGraph []string
 	Recent      []Commit
 	// HeadFiles are the files changed by the current commit.
-	HeadFiles  []FileStat
+	HeadFiles []FileStat
+	// Outgoing are the files changed by the commits missing from the upstream.
+	Outgoing   []FileStat
 	Comparison Comparison
 	headOID    string
 	Refs       []Ref
@@ -243,6 +245,16 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 			}
 			state.HeadFiles = files
 		})
+		if state.Ahead > 0 {
+			run(func() {
+				files, err := collectOutgoing(ctx, root, state.headOID)
+				if err != nil {
+					warn(err)
+					return
+				}
+				state.Outgoing = files
+			})
+		}
 		run(func() {
 			state.Comparison = compareMain(ctx, root, state.headOID, state.Branch, state.Refs)
 		})

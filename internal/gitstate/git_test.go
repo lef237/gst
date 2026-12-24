@@ -911,6 +911,9 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 	if c.Problem != "" || c.Files != 1 || c.Commits != 1 || c.Added != 1 || c.Deleted != 0 || c.MergeBase != first.OID {
 		t.Fatalf("comparison: %+v", c)
 	}
+	if want := []FileStat{{"topic", Stat{Added: 1, Known: true}}}; !slices.Equal(c.Stats, want) || s.Outgoing != nil {
+		t.Fatalf("comparison files = %v, outgoing = %v", c.Stats, s.Outgoing)
+	}
 	got := inspect(DiffRequest{From: c.MergeBase, OID: c.Head})
 	if !strings.Contains(got, "+new text") || strings.Contains(got, "upstream") || strings.Contains(got, "dirty") || strings.Contains(got, "unknown") {
 		t.Fatal(got)
@@ -1002,6 +1005,69 @@ func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
 	}
 	if !branch(s, "topic").Gone {
 		t.Fatalf("branch should lose its upstream: %+v", s.Refs)
+	}
+}
+
+func TestOutgoingListsOnlyFilesToPush(t *testing.T) {
+	root := initTestRepo(t)
+	runGit(t, root, "config", "user.email", "a@example.com")
+	runGit(t, root, "config", "user.name", "a")
+	commit := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, root, "add", name)
+		runGit(t, root, "commit", "-qm", name)
+	}
+	outgoing := func() string {
+		t.Helper()
+		s, err := Collect(context.Background(), root, Options{})
+		if err != nil || len(s.Warnings) != 0 {
+			t.Fatalf("collect: %v %v", err, s.Warnings)
+		}
+		var names []string
+		for _, f := range s.Outgoing {
+			names = append(names, f.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	commit("shared")
+	runGit(t, root, "checkout", "-q", "-b", "server")
+	runGit(t, root, "checkout", "-q", "-b", "topic")
+	runGit(t, root, "branch", "-q", "--set-upstream-to=server")
+	if got := outgoing(); got != "" {
+		t.Fatalf("in sync: %q", got)
+	}
+	commit("b")
+	commit("a")
+	if got := outgoing(); got != "a b" {
+		t.Fatalf("two commits: %q", got)
+	}
+	runGit(t, root, "checkout", "-q", "server")
+	commit("theirs")
+	runGit(t, root, "checkout", "-q", "topic")
+	if err := os.WriteFile(filepath.Join(root, "dirty"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := outgoing(); got != "a b" {
+		t.Fatalf("diverged: %q", got)
+	}
+	// The remembered result must not survive a new commit or a push.
+	commit("c")
+	if got := outgoing(); got != "a b c" {
+		t.Fatalf("after a commit: %q", got)
+	}
+	runGit(t, root, "branch", "-f", "server", "topic~1")
+	if got := outgoing(); got != "c" {
+		t.Fatalf("after a partial push: %q", got)
+	}
+
+	runGit(t, root, "checkout", "-q", "--orphan", "elsewhere")
+	runGit(t, root, "commit", "-qm", "unrelated history")
+	runGit(t, root, "branch", "-q", "--set-upstream-to=server")
+	if got := outgoing(); got != "" {
+		t.Fatalf("unrelated history: %q", got)
 	}
 }
 

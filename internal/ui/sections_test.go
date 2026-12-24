@@ -64,12 +64,57 @@ func TestSectionsOnlyUseFreeRows(t *testing.T) {
 	}
 }
 
+func TestUnpushedFilesLeadTheSections(t *testing.T) {
+	file := func(name string) gitstate.FileStat {
+		return gitstate.FileStat{Name: name, Stat: gitstate.Stat{Known: true, Added: 4, Deleted: 1}}
+	}
+	s := sectionState()
+	s.Ahead, s.Outgoing = 2, []gitstate.FileStat{file("a.go"), file("cmd/main.go")}
+	// An upstream decides what a push sends, so main does not matter here.
+	s.Comparison = gitstate.Comparison{Base: "main", Head: "1234567", Commits: 9, Files: 1, Stats: []gitstate.FileStat{file("other.go")}}
+	opts := Options{Width: 120, Height: 40, Interactive: true}
+	out := Render(s, opts)
+	push, branches := strings.Index(out, "to push  2 commits  2 files"), strings.Index(out, "branches  3")
+	if push < 0 || branches < push || !strings.Contains(out, "a.go        +4 -1  ++++-") || strings.Contains(out, "other.go") {
+		t.Fatalf("unpushed files should come first:\n%s", out)
+	}
+	if strings.Count(out, "cmd/main.go") != 2 {
+		t.Fatalf("the last commit differs from the push and keeps its files:\n%s", out)
+	}
+
+	s.Ahead, s.Outgoing = 1, s.HeadFiles
+	if out := Render(s, opts); strings.Count(out, "cmd/main.go") != 1 || !strings.Contains(out, "the whole subject") {
+		t.Fatalf("a single commit should list its files once:\n%s", out)
+	}
+
+	s.Upstream, s.Ahead, s.Outgoing = "", 0, nil
+	if out := Render(s, opts); !strings.Contains(out, "since main  9 commits  1 file") || !strings.Contains(out, "other.go") || strings.Contains(out, "to push") {
+		t.Fatalf("a branch without upstream should be measured from main:\n%s", out)
+	}
+
+	s = sectionState()
+	if out := Render(s, opts); strings.Contains(out, "to push") || strings.Contains(out, "since main") {
+		t.Fatalf("nothing is unpushed:\n%s", out)
+	}
+}
+
+func TestLeadSectionClaimsHalfOfTheRows(t *testing.T) {
+	all := []section{
+		{title: "lead", rows: make([]overviewRow, 50), lead: true},
+		{title: "other", rows: make([]overviewRow, 50)},
+	}
+	got := fitSections(all, 24, 2) // 20 rows without the frames
+	if len(got[0].rows) != 15 || len(got[1].rows) != 5 || got[0].title != "lead  [1-15]" {
+		t.Fatalf("%s: %d, %s: %d", got[0].title, len(got[0].rows), got[1].title, len(got[1].rows))
+	}
+}
+
 func TestFitSections(t *testing.T) {
 	make3 := func() []section {
 		return []section{
-			{"a", make([]overviewRow, 5)},
-			{"b", make([]overviewRow, 1)},
-			{"c", make([]overviewRow, 5)},
+			{title: "a", rows: make([]overviewRow, 5)},
+			{title: "b", rows: make([]overviewRow, 1)},
+			{title: "c", rows: make([]overviewRow, 5)},
 		}
 	}
 	for _, tt := range []struct {

@@ -26,12 +26,15 @@ pull 1  <|>>  2 push  origin/feature/login    main +5 commits    stash 1    tag 
 |    ? .../api/session.go    +60 -0  ++++++++++ |  |   |/                                          |
 |    ? notes.txt              +1 -0  ++         |  |   * 940f009 (tag: v0.1.0) docs: revise usage. |
 +-----------------------------------------------+  |   * 70efebf docs: revise usage part 4         |
-+- branches  2 ---------------------------------+  |   * 2f477f2 docs: revise usage part 3         |
-| * feature/login  ^2 v1        63 minutes ago  |  |   * 2361d40 docs: revise usage part 2         |
-|   main           no upstream  63 minutes ago  |  |   * 6db7beb docs: revise usage part 1         |
-+-----------------------------------------------+  |   * 655914b initial import                    |
-+- stash  1 ------------------------------------+  +-----------------------------------------------+
-| stash@{0}  63 minutes ago  WIP on feature/lo. |
++- to push  2 commits  1 file ------------------+  |   * 2f477f2 docs: revise usage part 3         |
+|   cmd/main.go +2 -0  ++                       |  |   * 2361d40 docs: revise usage part 2         |
++-----------------------------------------------+  |   * 6db7beb docs: revise usage part 1         |
++- branches  2 ---------------------------------+  |   * 655914b initial import                    |
+| * feature/login  ^2 v1        2 hours ago     |  +-----------------------------------------------+
+|   main           no upstream  2 hours ago     |
++-----------------------------------------------+
++- stash  1 ------------------------------------+
+| stash@{0}  2 hours ago  WIP on feature/login. |
 +-----------------------------------------------+
 ```
 
@@ -103,9 +106,9 @@ default. Use `--once` for a single snapshot.
   that small edits stay readable next to a lockfile.
 - **Commit graph**: `^` marks commits to push and `v` marks commits to pull. The
   graph covers HEAD, its upstream and `main`, and opens around HEAD.
-
-- **Free rows**: when changes leave room, the overview adds recent branches with
-  their distance to the upstream, stashes, the last commit and tags.
+- **Free rows**: when changes leave room, the overview adds the files a push would
+  send, recent branches with their distance to the upstream, stashes, the last
+  commit and tags. A branch without an upstream lists its files since `main`.
 
 At 100 columns or more, changes and the graph sit side by side. Below that they
 are stacked, and changes get the larger share of the rows. At 100 columns and 12

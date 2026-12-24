@@ -114,21 +114,25 @@ type FileStat struct {
 	Stat
 }
 
-// A commit never changes, so the files of the current one are read once
-// instead of on every refresh.
-var headFiles struct {
+// committedStats remembers the latest answer for one kind of diff. Commits never
+// change, so a refresh only reads the files again once an object id differs.
+// Every revision in args must therefore be an object id, not a name.
+type committedStats struct {
 	sync.Mutex
-	root, oid string
-	files     []FileStat
+	key   string
+	files []FileStat
 }
 
-func collectHeadFiles(ctx context.Context, root, oid string) ([]FileStat, error) {
-	headFiles.Lock()
-	defer headFiles.Unlock()
-	if headFiles.root == root && headFiles.oid == oid {
-		return headFiles.files, nil
+var headFiles, outgoingFiles, comparisonFiles committedStats
+
+func (c *committedStats) read(ctx context.Context, root string, args ...string) ([]FileStat, error) {
+	c.Lock()
+	defer c.Unlock()
+	key := root + "\x00" + strings.Join(args, "\x00")
+	if c.key == key {
+		return c.files, nil
 	}
-	out, err := git(ctx, root, "show", "--format=", "--numstat", "-z", "--root", "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes", "--no-show-signature", oid, "--")
+	out, err := git(ctx, root, append(args, "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -139,13 +143,28 @@ func collectHeadFiles(ctx context.Context, root, oid string) ([]FileStat, error)
 		files = append(files, FileStat{name, stat})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-	headFiles.root, headFiles.oid, headFiles.files = root, oid, files
+	c.key, c.files = key, files
 	return files, nil
+}
+
+func collectHeadFiles(ctx context.Context, root, oid string) ([]FileStat, error) {
+	return headFiles.read(ctx, root, "show", "--format=", "--numstat", "-z", "--root", "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes", "--no-show-signature", oid)
+}
+
+// collectOutgoing lists the files a push would change. Like the comparison with
+// main it starts at the merge base, which leaves out commits still to be pulled.
+func collectOutgoing(ctx context.Context, root, head string) ([]FileStat, error) {
+	base, err := gitWithAllowedExitCodes(ctx, root, []int{1}, "merge-base", "@{upstream}", head)
+	if base = strings.TrimSpace(base); err != nil || base == "" {
+		return nil, err
+	}
+	return outgoingFiles.read(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", base, head)
 }
 
 type Comparison struct {
 	Base, MergeBase, Head          string
 	Commits, Files, Added, Deleted int
+	Stats                          []FileStat
 	Problem                        string
 }
 
@@ -189,15 +208,13 @@ func compareMain(ctx context.Context, root, head, branch string, refs []Ref) Com
 		return c
 	}
 	c.Commits, _ = strconv.Atoi(strings.TrimSpace(count))
-	out, err := git(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", c.MergeBase, head, "--")
+	c.Stats, err = comparisonFiles.read(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", c.MergeBase, head)
 	if err != nil {
 		c.Problem = err.Error()
 		return c
 	}
-	stats := map[string]Stat{}
-	parseStats(out, stats)
-	c.Files = len(stats)
-	for _, s := range stats {
+	c.Files = len(c.Stats)
+	for _, s := range c.Stats {
 		c.Added += s.Added
 		c.Deleted += s.Deleted
 	}

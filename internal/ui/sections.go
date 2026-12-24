@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,6 +13,8 @@ import (
 type section struct {
 	title string
 	rows  []overviewRow
+	// lead marks the section that may claim up to half of the rows first.
+	lead bool
 }
 
 // sections are listed by how much they say about the current work.
@@ -25,12 +28,17 @@ func sections(state gitstate.State, width int, opts Options) []section {
 		for i, line := range lines {
 			rows[i] = overviewRow{truncate(line, width), -1}
 		}
-		out = append(out, section{title, rows})
+		out = append(out, section{title: title, rows: rows})
+	}
+	title, files := unpushed(state)
+	add(title, fileStatLines(files, width, opts))
+	if len(out) > 0 {
+		out[0].lead = true
 	}
 	branches := recentBranches(state, opts)
 	add(fmt.Sprintf("branches  %d", len(branches)), branches)
 	add(fmt.Sprintf("stash  %d", len(state.Stashes)), recentStashes(state, opts))
-	title, commit := lastCommit(state, width, opts)
+	title, commit := lastCommit(state, files, width, opts)
 	add(title, commit)
 	add(fmt.Sprintf("tags  %d", len(state.Tags)), recentTags(state, opts))
 	return out
@@ -45,7 +53,15 @@ func fitSections(all []section, height, frame int) []section {
 	for i, s := range all {
 		sizes[i] = len(s.rows)
 	}
-	for i, rows := range shareRows(height-n*frame, sizes, 0) {
+	room, claimed := height-n*frame, 0
+	if n > 0 && all[0].lead {
+		claimed = min(sizes[0], room/2)
+		sizes[0] -= claimed
+	}
+	for i, rows := range shareRows(room-claimed, sizes, 0) {
+		if i == 0 {
+			rows += claimed
+		}
 		if s := &all[i]; rows < len(s.rows) {
 			s.title += fmt.Sprintf("  [1-%d]", rows)
 			s.rows = s.rows[:rows]
@@ -142,15 +158,40 @@ func recentTags(state gitstate.State, opts Options) []string {
 	return lines
 }
 
-func lastCommit(state gitstate.State, width int, opts Options) (string, []string) {
+// unpushed lists the files of the commits that only exist here. A branch without
+// an upstream has no fixed push target, so it is measured from main instead.
+func unpushed(state gitstate.State) (string, []gitstate.FileStat) {
+	c := state.Comparison
+	switch {
+	case state.Ahead > 0:
+		return "to push  " + count(state.Ahead, "commit") + "  " + count(len(state.Outgoing), "file"), state.Outgoing
+	case state.Upstream == "" && c.Commits > 0 && c.Problem == "":
+		return "since " + c.Base + "  " + count(c.Commits, "commit") + "  " + count(c.Files, "file"), c.Stats
+	}
+	return "", nil
+}
+
+func fileStatLines(files []gitstate.FileStat, width int, opts Options) []string {
+	var cols statColumns
+	for _, f := range files {
+		cols.add(safeText(f.Name), f.Stat)
+	}
+	lines := make([]string, len(files))
+	for i, f := range files {
+		lines[i] = "  " + cols.line(safeText(f.Name), f.Stat, width-2, opts)
+	}
+	return lines
+}
+
+// lastCommit leaves out its files when the section of listed files shows the
+// same ones, which is the usual case for a single unpushed commit.
+func lastCommit(state gitstate.State, listed []gitstate.FileStat, width int, opts Options) (string, []string) {
 	for _, c := range state.Recent {
 		if !c.Head {
 			continue
 		}
-		var cols statColumns
 		added, deleted := 0, 0
 		for _, f := range state.HeadFiles {
-			cols.add(safeText(f.Name), f.Stat)
 			added += f.Added
 			deleted += f.Deleted
 		}
@@ -158,8 +199,8 @@ func lastCommit(state gitstate.State, width int, opts Options) (string, []string
 			safeText(c.Subject),
 			color(opts, safeText(c.Author)+"  "+c.Age, dim) + "  " + count(len(state.HeadFiles), "file") + "  " + lineStat(added, deleted, opts),
 		}
-		for _, f := range state.HeadFiles {
-			lines = append(lines, "  "+cols.line(safeText(f.Name), f.Stat, width-2, opts))
+		if !slices.Equal(state.HeadFiles, listed) {
+			lines = append(lines, fileStatLines(state.HeadFiles, width, opts)...)
 		}
 		return "last commit  " + c.Short, lines
 	}
