@@ -902,9 +902,9 @@ func parseCSIKey(reader io.ByteReader) (string, error) {
 		return "right", nil
 	case "D":
 		return "left", nil
-	case "F":
+	case "F", "4~": // tmux and screen send the numbered form
 		return "end", nil
-	case "H":
+	case "H", "1~":
 		return "home", nil
 	case "5~":
 		return "pageup", nil
