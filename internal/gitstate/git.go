@@ -27,6 +27,8 @@ type State struct {
 	Upstream string
 	Ahead    int
 	Behind   int
+	// UpstreamGone means an upstream is configured but its ref is missing.
+	UpstreamGone bool
 
 	Files        []File
 	Counts       Counts
@@ -36,15 +38,18 @@ type State struct {
 	HeadDiff     []string
 	Graph        []string
 	Commits      []Commit
-	Recent       []Commit
-	Comparison   Comparison
-	headOID      string
-	Refs         []Ref
-	Tags         []Tag
-	Remotes      []Remote
-	Stashes      []Stash
-	Warnings     []string
-	Operation    Operation
+	// RecentGraph covers only HEAD, its upstream and main, so that commits on
+	// unrelated branches never push the current position out of the overview.
+	RecentGraph []string
+	Recent      []Commit
+	Comparison  Comparison
+	headOID     string
+	Refs        []Ref
+	Tags        []Tag
+	Remotes     []Remote
+	Stashes     []Stash
+	Warnings    []string
+	Operation   Operation
 }
 
 type Counts struct {
@@ -217,12 +222,12 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 
 	if state.headOID != "" {
 		run(func() {
-			out, err := git(ctx, root, "log", historyFormat, "--no-color", "--no-show-signature", "--no-decorate", "-n", strconv.Itoa(opts.LogLimit), state.headOID, "--")
+			graph, commits, err := collectRecent(ctx, root, &state, opts.LogLimit)
 			if err != nil {
 				warn(err)
 				return
 			}
-			_, state.Recent = parseHistory(out)
+			state.RecentGraph, state.Recent = graph, commits
 		})
 		run(func() {
 			state.Comparison = compareMain(ctx, root, state.headOID, state.Branch, state.Refs)
@@ -449,8 +454,11 @@ func parseHeader(line string, state *State) {
 			state.Branch = head
 		}
 	case strings.HasPrefix(line, "# branch.upstream "):
+		// Git omits branch.ab when it cannot resolve the upstream ref.
 		state.Upstream = strings.TrimPrefix(line, "# branch.upstream ")
+		state.UpstreamGone = true
 	case strings.HasPrefix(line, "# branch.ab "):
+		state.UpstreamGone = false
 		for _, f := range strings.Fields(strings.TrimPrefix(line, "# branch.ab ")) {
 			if strings.HasPrefix(f, "+") {
 				state.Ahead, _ = strconv.Atoi(strings.TrimPrefix(f, "+"))

@@ -13,7 +13,11 @@ const historyFormat = "--format=%x00%H%x00%h%x00%s%x00%d"
 
 type Commit struct {
 	OID, Short, Subject string
-	Row                 int
+	// Prefix is the graph drawn before the hash, and Refs the decoration.
+	Prefix, Refs string
+	Row          int
+	// Head, Unpushed and Unpulled are only set on State.Recent.
+	Head, Unpushed, Unpulled bool
 }
 
 func parseHistory(out string) ([]string, []Commit) {
@@ -22,12 +26,47 @@ func parseHistory(out string) ([]string, []Commit) {
 	for _, line := range nonEmptyLines(out) {
 		fields := strings.SplitN(line, "\x00", 5)
 		if len(fields) == 5 {
-			commits = append(commits, Commit{OID: fields[1], Short: fields[2], Subject: fields[3], Row: len(graph)})
+			refs := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(fields[4]), "("), ")")
+			commits = append(commits, Commit{OID: fields[1], Short: fields[2], Subject: fields[3], Prefix: fields[0], Refs: refs, Row: len(graph)})
 			line = fields[0] + fields[2] + " " + fields[3] + fields[4]
 		}
 		graph = append(graph, line)
 	}
 	return graph, commits
+}
+
+// collectRecent reads the history that explains where HEAD stands: its own
+// commits, the upstream it is pushed to and the main branch it started from.
+func collectRecent(ctx context.Context, root string, state *State, limit int) ([]string, []Commit, error) {
+	revs := []string{state.headOID}
+	sides := map[string]byte{}
+	if state.Upstream != "" && !state.UpstreamGone {
+		revs = append(revs, "@{upstream}")
+		if state.Ahead+state.Behind > 0 {
+			out, err := git(ctx, root, "rev-list", "--left-right", state.headOID+"...@{upstream}", "--")
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, line := range nonEmptyLines(out) {
+				sides[line[1:]] = line[0]
+			}
+		}
+	}
+	if _, ref := mainRef(state.Refs); ref != "" {
+		revs = append(revs, ref)
+	}
+	args := []string{"log", "--graph", "--decorate=short", "--no-color", "--no-show-signature", historyFormat, "--date-order", "-n", strconv.Itoa(limit)}
+	out, err := git(ctx, root, append(append(args, revs...), "--")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	graph, commits := parseHistory(out)
+	for i := range commits {
+		c := &commits[i]
+		c.Head = c.OID == state.headOID
+		c.Unpushed, c.Unpulled = sides[c.OID] == '<', sides[c.OID] == '>'
+	}
+	return graph, commits, nil
 }
 
 type Stat struct {
@@ -73,17 +112,23 @@ type Comparison struct {
 	Problem                        string
 }
 
-func compareMain(ctx context.Context, root, head, branch string, refs []Ref) Comparison {
-	c := Comparison{Head: head}
-	var ref string
+// mainRef prefers the local main and falls back to the last fetched one.
+func mainRef(refs []Ref) (name, ref string) {
 	for _, r := range refs {
 		switch {
 		case !r.Remote && r.Name == "main":
-			c.Base, ref = "main", "refs/heads/main"
+			name, ref = "main", "refs/heads/main"
 		case r.Remote && r.Name == "origin/main" && ref == "":
-			c.Base, ref = "origin/main", "refs/remotes/origin/main"
+			name, ref = "origin/main", "refs/remotes/origin/main"
 		}
 	}
+	return name, ref
+}
+
+func compareMain(ctx context.Context, root, head, branch string, refs []Ref) Comparison {
+	c := Comparison{Head: head}
+	var ref string
+	c.Base, ref = mainRef(refs)
 	if ref == "" {
 		c.Problem = "main and origin/main are unavailable locally"
 		return c

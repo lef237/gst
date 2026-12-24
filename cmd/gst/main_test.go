@@ -251,14 +251,18 @@ func TestNavigationPreservesSelectionAcrossViews(t *testing.T) {
 	press := func(k string) { n.handle(k, s, ui.Options{Width: 100, Height: 24, Interactive: true}) }
 	press("\r")
 	req, d := n.selection(s)
-	if !n.detail || !d.Mixed || req.Staged || req.Name != "both" {
+	if !n.detail || !d.Mixed || !req.Staged || req.Name != "both" {
 		t.Fatal(req, d)
 	}
 	press("s")
-	if req, _ := n.selection(s); !req.Staged {
+	if req, _ := n.selection(s); req.Staged {
 		t.Fatal(req)
 	}
 	n.back()
+	press("j")
+	if req, _ := n.selection(s); req.Staged || req.Name != "both" {
+		t.Fatal(req)
+	}
 	press("j")
 	press("\n")
 	press("n")
@@ -278,19 +282,45 @@ func TestNavigationPreservesSelectionAcrossViews(t *testing.T) {
 		t.Fatal(n)
 	}
 	press("p")
-	if n.detailScroll != 0 || n.cursor[ui.TabOverview] != 1 {
+	if n.detailScroll != 0 || n.cursor[ui.TabOverview] != 2 {
 		t.Fatal(n)
 	}
 	updated := s
 	updated.Recent = append([]gitstate.Commit{{OID: "new"}}, s.Recent...)
 	n.refresh(s, updated)
 	n.back()
-	if n.cursor[ui.TabOverview] != 2 || n.detail {
+	if n.cursor[ui.TabOverview] != 3 || n.detail {
 		t.Fatal(n)
 	}
 	n.refresh(updated, gitstate.State{})
 	if n.cursor[ui.TabOverview] != 0 {
 		t.Fatal(n)
+	}
+}
+
+func TestSelectionFollowsFileBetweenGroups(t *testing.T) {
+	file := func(name, kind string) gitstate.File { return gitstate.File{Name: name, Path: name, Kind: kind} }
+	state := func(files ...gitstate.File) gitstate.State { return gitstate.State{Files: files} }
+	before := state(file("a", "worktree"), file("b", "staged+worktree"))
+	n := newNavigation()
+	n.cursor[ui.TabOverview] = 2 // the unstaged side of b
+	n.detail, n.otherSide = true, true
+	if req, _ := n.selection(before); req.Name != "b" || !req.Staged {
+		t.Fatal(req)
+	}
+	after := state(file("a", "worktree"), file("b", "staged"))
+	n.refresh(before, after)
+	if req, _ := n.selection(after); !n.detail || n.otherSide || req.Name != "b" || !req.Staged {
+		t.Fatal(n, req)
+	}
+
+	// git rm --cached leaves a staged deletion and an untracked file.
+	both := state(file("c", "staged"), file("c", "untracked"))
+	n = newNavigation()
+	n.cursor[ui.TabOverview] = 1
+	n.refresh(both, both)
+	if req, _ := n.selection(both); !req.Untracked {
+		t.Fatal(n, req)
 	}
 }
 
@@ -343,6 +373,11 @@ func TestNavigationPreviewAndEmptyComparison(t *testing.T) {
 	s := gitstate.State{Recent: []gitstate.Commit{{OID: "c", Short: "c", Subject: "show diff"}}}
 	opts := ui.Options{Width: 120, Height: 24, Interactive: true}
 	render := func() ui.Options { return n.renderOptions(context.Background(), s, opts, &l) }
+	if o := render(); o.Preview != nil {
+		t.Fatal("the preview should start closed")
+	}
+	l.key, l.lines = gitstate.DiffRequest{OID: "c"}, []string{"+hello"}
+	n.handle("p", s, opts)
 	if o := render(); o.Preview == nil || !strings.Contains(ui.Render(s, o), "+hello") {
 		t.Fatal(o)
 	}

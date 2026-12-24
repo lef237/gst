@@ -3,20 +3,30 @@
 `gst` is a read-only Git status visualizer for people who want to understand the
 shape of a repository before they run Git commands.
 
-Open `gst`, select a file or commit with `j` / `k`, and press `Enter` to
-inspect the diff. Press `Esc` to return to the same row. To review the
-current branch against `main`, press `c`.
+Use it where you would type `git status`. The overview shows what is staged,
+what is not, how far you are from the upstream, and where you are in the graph.
+
+Select a file or commit with `j` / `k`, and press `Enter` to inspect the diff.
+Press `Esc` to return to the same row. To review the current branch against
+`main`, press `c`.
 
 ```text
-project  topic @ eb93aa7  no upstream
+project  feature/login @ 10fcb01
 [1:overview] 2:diff 3:graph 4:files 5:branches 6:stash 7:refs 8:remote
-main...HEAD  1 commit  1 file  +1 -1   stash 0  tags 0
-Changes  2 files  1 staged  1 modified  1 new
-> MM INDEX+WT entry.go                                          S +1 -1  W +1 -1
-  ?? NEW      new file                                                     +1 -0
-Recent commits
-  eb93aa7  test topic
-  599f4ad  initial
+pull 1  <|>>  2 push  origin/feature/login    main +5 commits    stash 1    tag v0.1.0    branches 2
++- changes  6 files ----------------------------+  +- commit graph  ^ unpushed  v unpulled --------+
+| STAGED 2                                      |  |   * 10fcb01 ^ (HEAD) fix(cmd): default login. |
+| >  M .../api/router.go      +9 -0  ++++       |  |   | * f50520a v (origin/feature/login) remot. |
+|    M .../api/server.go     +41 -16 ++++++---  |  |   | | * 848e232 (origin/main, main) chore: b. |
+| NOT STAGED 3                                  |  |   * | | d1ace33 ^ feat(cmd): wire login flag  |
+|    M cmd/main.go            +1 -0  ++         |  |   |/ /                                        |
+|    M docs/usage.md          +0 -4  ---        |  |   * | f24a8fa feat(api): add login route ste. |
+|    M .../api/server.go      +1 -0  ++         |  |   * | 40546e7 feat(api): add login route ste. |
+| UNTRACKED 2                                   |  |   * | c1f9c6b feat(api): add login route ste. |
+|    ? .../api/session.go    +60 -0  ++++++++++ |  |   |/                                          |
+|    ? notes.txt              +1 -0  ++         |  |   * 940f009 (tag: v0.1.0) docs: revise usage. |
++-----------------------------------------------+  |   * 70efebf docs: revise usage part 4         |
+                                                   +-----------------------------------------------+
 ```
 
 [Demo of an earlier version](https://youtu.be/EMO3DaNkqT0) ·
@@ -72,10 +82,26 @@ gst --log 500
 ```
 
 `gst` opens an interactive dashboard and refreshes every two seconds by
-default. Use `--once` for a single snapshot. The overview keeps both changed
-files and recent commits on screen, including in an 80-column terminal.
-At 120 columns and 12 rows or more, the interactive overview also previews
-the selected diff on the right. Press `p` to hide or show this preview.
+default. Use `--once` for a single snapshot.
+
+### Read the overview
+
+- **Position**: `pull 1  <|>>  2 push` draws the commits to pull on the left and
+  the commits to push on the right. The rest of the line shows the commits since
+  `main`, stashes, the latest tag and the number of local branches. A narrow
+  terminal drops items from the right.
+- **Changes**: files are grouped like `git status`. A file with staged and
+  unstaged edits appears in both groups but counts as one file. When the list is
+  too long, every group keeps its heading and its total.
+- **Bars**: `+` and `-` show the size of each change. The scale is compressed so
+  that small edits stay readable next to a lockfile.
+- **Commit graph**: `^` marks commits to push and `v` marks commits to pull. The
+  graph covers HEAD, its upstream and `main`, and opens around HEAD.
+
+At 100 columns or more, changes and the graph sit side by side. Below that they
+are stacked, and changes get the larger share of the rows. At 100 columns and 12
+rows or more, press `p` to show or hide a preview of the selected diff on the
+right.
 
 ### Inspect changes
 
@@ -90,14 +116,15 @@ the selected diff on the right. Press `p` to hide or show this preview.
 | `y` | Copy the open detail, comparison or overview preview. |
 | `d` / `u`, `f` / `b` | Move half a page or a full page. Home / End jump to the edges. |
 
-A file with staged and unstaged edits counts as one file. In the overview,
-`S` shows the staged line counts and `W` shows the worktree counts. Opening
-such a file shows worktree edits first. New files include untracked content.
-The full diff and clipboard retain the patch headers hidden in the preview.
+In the overview, the `STAGED` and `NOT STAGED` rows of a file open the matching
+side. In the Files tab, such a file has one row: `S` shows the staged line
+counts and `W` shows the worktree counts, and opening it shows worktree edits
+first. New files include untracked content. The full diff and clipboard retain
+the patch headers hidden in the preview.
 
 For a commit, the diff is relative to its first parent, including for merges.
-The first commit shows all files it introduced. The overview lists commits
-reachable from HEAD. The graph also includes commits on other branches.
+The first commit shows all files it introduced. The overview graph covers HEAD,
+its upstream and `main`. The Graph tab also includes the other branches.
 
 ### Compare with main
 
@@ -138,7 +165,7 @@ Use Tab or the left/right arrows to move between views. Press `?` for help,
 
 | Key | View | Contents |
 | --- | --- | --- |
-| `1` | Overview | Branch, upstream distance, changes, recent commits, stashes and tags |
+| `1` | Overview | Distance to upstream and main, grouped changes, commit graph, stashes and tags |
 | `2` | Diff | Worktree and staged patches |
 | `3` | Graph | Local and remote history. Press `a` for the detailed `--all` graph |
 | `4` | Files | All changed files, with conflicts first |

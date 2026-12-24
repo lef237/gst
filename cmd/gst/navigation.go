@@ -11,11 +11,13 @@ import (
 // The list, a detail opened from it and the comparison each own their
 // scroll offset. Closing a view restores the one underneath.
 type navigation struct {
-	tab                                 ui.Tab
-	cursor, scroll                      map[ui.Tab]int
-	detail, compare, help               bool
-	detailScroll, compareScroll         int
-	fileStaged, diffStaged, hidePreview bool
+	tab                         ui.Tab
+	cursor, scroll              map[ui.Tab]int
+	detail, compare, help       bool
+	detailScroll, compareScroll int
+	diffStaged, showPreview     bool
+	// otherSide shows the opposite side of a file with staged and unstaged edits.
+	otherSide bool
 }
 
 func newNavigation() navigation {
@@ -31,7 +33,7 @@ func (n *navigation) active() ui.Tab {
 
 func (n *navigation) switchTo(t ui.Tab) {
 	n.tab = t
-	n.detail, n.compare, n.help, n.fileStaged = false, false, false, false
+	n.detail, n.compare, n.help, n.otherSide = false, false, false, false
 }
 
 func (n *navigation) back() {
@@ -42,22 +44,44 @@ func (n *navigation) back() {
 		n.compare = false
 	case n.detail:
 		n.detail = false
-		n.fileStaged = false
+		n.otherSide = false
 	default:
 		n.switchTo(ui.TabOverview)
 	}
 }
 
-func items(s gitstate.State, tab ui.Tab) ([]gitstate.File, []gitstate.Commit) {
+func items(s gitstate.State, tab ui.Tab) ([]ui.Change, []gitstate.Commit) {
 	switch tab {
 	case ui.TabOverview:
-		return s.Files, s.Recent
+		return ui.Changes(s.Files), s.Recent
 	case ui.TabGraph:
 		return nil, s.Commits
 	case ui.TabFiles:
-		return s.Files, nil
+		files := make([]ui.Change, len(s.Files))
+		for i, f := range s.Files {
+			files[i] = ui.FileChange(f)
+		}
+		return files, nil
 	}
 	return nil, nil
+}
+
+// findChange prefers the same side of the file, then follows the file to the
+// group it moved to, for example after git add.
+func findChange(changes []ui.Change, want ui.Change) (index int, moved bool) {
+	index = -1
+	for i, c := range changes {
+		if c.File.Name != want.File.Name {
+			continue
+		}
+		if c.Group == want.Group {
+			return i, false
+		}
+		if index < 0 {
+			index = i
+		}
+	}
+	return index, index >= 0
 }
 
 // Retain the actual selection across refreshes, including when a newly
@@ -70,11 +94,10 @@ func (n *navigation) refresh(old, next gitstate.State) {
 		found := -1
 		switch {
 		case i < len(files):
-			for j, f := range newFiles {
-				if f.Name == files[i].Name && (f.Kind == "untracked") == (files[i].Kind == "untracked") {
-					found = j
-					break
-				}
+			var moved bool
+			found, moved = findChange(newFiles, files[i])
+			if moved && n.tab == tab {
+				n.otherSide = false
 			}
 		case i-len(files) < len(commits):
 			for j, c := range newCommits {
@@ -88,7 +111,7 @@ func (n *navigation) refresh(old, next gitstate.State) {
 			found = min(i, max(0, len(newFiles)+len(newCommits)-1))
 			if n.tab == tab && n.detail {
 				n.detail = false
-				n.fileStaged = false
+				n.otherSide = false
 			}
 		}
 		n.cursor[tab] = found
@@ -115,9 +138,9 @@ func (n *navigation) selection(s gitstate.State) (gitstate.DiffRequest, ui.Detai
 	files, commits := items(s, n.tab)
 	i := n.cursor[n.tab]
 	if i < len(files) {
-		f := files[i]
+		f := files[i].File
 		mixed := f.Kind == "staged+worktree"
-		staged := f.Kind == "staged" || (mixed && n.fileStaged)
+		staged := (files[i].Group == ui.Staged) != (mixed && n.otherSide)
 		label := "worktree"
 		if staged {
 			label = "staged"
@@ -206,8 +229,8 @@ func (n *navigation) handle(key string, s gitstate.State, opts ui.Options) {
 	pos := n.cursor[n.tab]
 	if n.detail {
 		switch {
-		case pos < len(files) && files[pos].Kind == "staged+worktree" && (key == "s" || key == "S"):
-			n.fileStaged = !n.fileStaged
+		case pos < len(files) && files[pos].File.Kind == "staged+worktree" && (key == "s" || key == "S"):
+			n.otherSide = !n.otherSide
 		case key == "n" && pos >= len(files) && pos+1 < len(files)+len(commits):
 			n.cursor[n.tab]++
 		case key == "p" && pos > len(files):
@@ -226,7 +249,7 @@ func (n *navigation) handle(key string, s gitstate.State, opts ui.Options) {
 		}
 	case "p":
 		if n.tab == ui.TabOverview && ui.CanPreview(opts) {
-			n.hidePreview = !n.hidePreview
+			n.showPreview = !n.showPreview
 		}
 	case "s", "S":
 		if n.tab == ui.TabDiff {
@@ -318,7 +341,7 @@ func (n *navigation) renderOptions(ctx context.Context, s gitstate.State, opts u
 	opts.Cursor = n.cursor[active]
 	opts.Scroll = n.scroll[active]
 	opts.DiffStaged = n.diffStaged
-	preview := !n.hidePreview && active == ui.TabOverview && ui.CanPreview(opts)
+	preview := n.showPreview && active == ui.TabOverview && ui.CanPreview(opts)
 	if !n.help && (n.detail || n.compare || preview) {
 		req, d := n.selection(s)
 		full := n.detail || n.compare

@@ -69,29 +69,7 @@ func previewPanel(d *Detail, width, height int, opts Options) string {
 }
 
 func CanPreview(opts Options) bool {
-	return opts.Interactive && opts.Width >= 120 && opts.Height >= 12
-}
-
-func listWidth(opts Options) int {
-	if opts.Preview != nil {
-		return opts.Width/2 - 1
-	}
-	return opts.Width
-}
-
-func overview(state gitstate.State, opts Options, height int) string {
-	width := opts.Width
-	opts.Width = listWidth(opts)
-	rows := overviewRows(state, opts, height)
-	lines := make([]string, len(rows))
-	for i, row := range rows {
-		lines[i] = row.text
-	}
-	if opts.Preview == nil {
-		return strings.Join(lines, "\n")
-	}
-	right := previewPanel(opts.Preview, width-opts.Width-2, height, opts)
-	return joinPanels(lines, right, opts.Width)
+	return opts.Interactive && opts.Width >= splitWidth && opts.Height >= 12
 }
 
 func listHeight(active Tab, opts Options) int {
@@ -116,15 +94,7 @@ func ItemAt(state gitstate.State, active Tab, opts Options, row, col int) (int, 
 	}
 	height := listHeight(active, opts)
 	if active == TabOverview {
-		opts.Width = listWidth(opts)
-		if col > opts.Width {
-			return 0, false
-		}
-		rows := overviewRows(state, opts, height+2)
-		if i := row - 3; i < len(rows) && rows[i].item != -1 {
-			return rows[i].item, true
-		}
-		return 0, false
+		return layoutOverview(state, opts, height+2).itemAt(row-3, col)
 	}
 	if row < 4 || row >= 4+height {
 		return 0, false

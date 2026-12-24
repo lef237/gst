@@ -308,7 +308,7 @@ func TestRenderNarrowOverviewKeepsChangesVisible(t *testing.T) {
 
 	out := RenderTab(state, TabOverview, Options{Width: 50, Height: 18, Interactive: false})
 	assertFits(t, out, 50, 18)
-	for _, want := range []string{"Changes  1 file", "1 modified", "WORKTREE"} {
+	for _, want := range []string{"changes  1 file", "NOT STAGED 1", "render.go"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("narrow overview missing %q:\n%s", want, out)
 		}
@@ -367,12 +367,12 @@ func TestFileLinesPrioritizeConflicts(t *testing.T) {
 func TestOverviewFitsBothListsAndCountsUniqueFiles(t *testing.T) {
 	state := gitstate.State{Head: "1234567", Branch: "blog", Upstream: "origin/blog", Ahead: 2, Stashes: []gitstate.Stash{{}}, Counts: gitstate.Counts{Staged: 1, Modified: 1},
 		Files:      []gitstate.File{{Path: "a.go", Status: "MM", Kind: "staged+worktree", Staged: gitstate.Stat{Known: true, Added: 3}, Worktree: gitstate.Stat{Known: true, Deleted: 4}}},
-		Recent:     []gitstate.Commit{{Short: "1234567", Subject: "show the subject first"}},
 		Comparison: gitstate.Comparison{Base: "main", Head: "1234567", Files: 2, Added: 50, Deleted: 20, Commits: 1}}
+	setHistory(&state, gitstate.Commit{Short: "1234567", Subject: "show the subject first", Refs: "HEAD -> blog, tag: v1", Head: true, Unpushed: true})
 	for _, width := range []int{80, 120} {
 		out := Render(state, Options{Width: width, Height: 24, Interactive: true})
 		assertFits(t, out, width, 24)
-		for _, want := range []string{"2 ahead", "1 file", "stash 1", "main...HEAD", "2 files", "+50 -20", "a.go", "S +3 -0  W +0 -4", "show the subject first"} {
+		for _, want := range []string{"|>>  2 push", "changes  1 file", "stash 1", "main +1 commit", "2 files", "+50 -20", "STAGED 1", "NOT STAGED 1", "M a.go +3 -0  +++", "M a.go +0 -4  ----", "* 1234567 ^ (HEAD, tag: v1) show the"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("missing %q: %s", want, out)
 			}
@@ -526,7 +526,8 @@ func TestPausedFooter(t *testing.T) {
 }
 
 func TestDetailAndPreviewWithControlCharacters(t *testing.T) {
-	state := gitstate.State{Branch: "main", Head: "1234567", Recent: []gitstate.Commit{{Short: "1234567", Subject: "安定した表示"}}}
+	state := gitstate.State{Branch: "main", Head: "1234567"}
+	setHistory(&state, gitstate.Commit{Short: "1234567", Subject: "安定した表示"})
 	d := &Detail{Title: "commit 1234567", Commit: true, Lines: []string{"+hello\tworld", "-bad\x1b[2J"}}
 	for _, width := range []int{30, 40, 80, 120, 160} {
 		for _, color := range []bool{true, false} {
@@ -549,19 +550,38 @@ func TestDetailAndPreviewWithControlCharacters(t *testing.T) {
 }
 
 func TestOverviewHitTesting(t *testing.T) {
-	s := gitstate.State{Branch: "dev", Comparison: gitstate.Comparison{Base: "main", Head: "h"}, Files: []gitstate.File{{Path: "a.go", Kind: "staged"}}, Recent: []gitstate.Commit{{Short: "b", Subject: "second"}}}
-	opts := Options{Interactive: true, Height: 20, Width: 120, Preview: &Detail{Title: "worktree"}}
-	frame := Render(s, opts)
-	for i, line := range strings.Split(frame, "\n") {
-		for token, want := range map[string]int{"main...HEAD": CompareRow, "a.go": 0, "second": 1} {
-			if strings.Contains(line, token) {
-				if got, ok := ItemAt(s, TabOverview, opts, i+1, 5); !ok || got != want {
-					t.Fatalf("click %s: %d %v", line, got, ok)
+	s := gitstate.State{Branch: "dev", Comparison: gitstate.Comparison{Base: "main", Head: "h"}, Files: []gitstate.File{{Path: "a.go", Kind: "staged+worktree", Status: "MM"}}}
+	setHistory(&s, gitstate.Commit{Short: "b", Subject: "second"})
+	opts := Options{Interactive: true, Height: 20, Width: 120}
+	preview := opts
+	preview.Preview = &Detail{Title: "worktree"}
+	narrow := opts
+	narrow.Width = 80
+	for _, opts := range []Options{opts, preview, narrow} {
+		found, side := 0, 0
+		for i, line := range strings.Split(Render(s, opts), "\n") {
+			for token, want := range map[string]int{"main +0": CompareRow, "M a.go": -1, "second": 2} {
+				col := strings.Index(line, token) + 1
+				if col == 0 {
+					continue
 				}
-				if _, ok := ItemAt(s, TabOverview, opts, i+1, 100); ok {
-					t.Fatal("clicked through preview")
+				if token == "M a.go" {
+					want = side // staged first, then not staged
+					side++
+				}
+				found++
+				if got, ok := ItemAt(s, TabOverview, opts, i+1, col); !ok || got != want {
+					t.Fatalf("click %q at %d: %d %v, want %d", line, col, got, ok, want)
+				}
+				if opts.Preview != nil && want >= 0 {
+					if _, ok := ItemAt(s, TabOverview, opts, i+1, 100); ok {
+						t.Fatal("clicked through preview")
+					}
 				}
 			}
+		}
+		if found != 4 {
+			t.Fatalf("found %d targets:\n%s", found, Render(s, opts))
 		}
 	}
 }
@@ -583,16 +603,19 @@ func TestPreviewSkipsOnlyMetadata(t *testing.T) {
 }
 
 func TestSmallOverviewKeepsCursorVisible(t *testing.T) {
-	s := gitstate.State{Files: make([]gitstate.File, 42), Recent: make([]gitstate.Commit, 32), Branch: "dev"}
+	// Each file has two rows, so commits start at 84.
+	s := gitstate.State{Files: make([]gitstate.File, 42), Branch: "dev"}
 	for i := range s.Files {
 		s.Files[i] = gitstate.File{Path: "file", Status: "MM", Kind: "staged+worktree"}
 	}
-	for i := range s.Recent {
-		s.Recent[i] = gitstate.Commit{Short: "1234567", Subject: "message"}
+	commits := make([]gitstate.Commit, 32)
+	for i := range commits {
+		commits[i] = gitstate.Commit{Short: "1234567", Subject: "message"}
 	}
-	for _, width := range []int{30, 48, 80, 120} {
+	setHistory(&s, commits...)
+	for _, width := range []int{30, 48, 80, 100, 120} {
 		for _, height := range []int{8, 12, 20} {
-			for _, cursor := range []int{0, 40, 42, 73} {
+			for _, cursor := range []int{0, 41, 42, 83, 84, 115} {
 				opts := Options{Width: width, Height: height, Interactive: true, Cursor: cursor}
 				frame := Render(s, opts)
 				assertFits(t, frame, width, height)

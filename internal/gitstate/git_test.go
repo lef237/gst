@@ -2,6 +2,7 @@ package gitstate
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -880,8 +881,19 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 	write("topic", "dirty\n")
 	write("unknown", "not committed\n")
 	s := collect()
-	if len(s.Recent) != 2 || len(s.Commits) != 3 || s.Recent[0].Subject != "change topic" {
+	if len(s.Recent) != 3 || len(s.Commits) != 3 {
 		t.Fatalf("history: %#v %#v", s.Recent, s.Commits)
+	}
+	recent := map[string]Commit{}
+	for _, c := range s.Recent {
+		recent[c.Subject] = c
+		if !strings.Contains(s.RecentGraph[c.Row], c.Prefix+c.Short+" "+c.Subject) {
+			t.Fatalf("mapping %v %v", c, s.RecentGraph)
+		}
+	}
+	topic, first := recent["change topic"], recent["change root"]
+	if !topic.Head || topic.Refs != "HEAD -> topic" || recent["change upstream"].Refs != "main" {
+		t.Fatalf("decoration: %#v", s.Recent)
 	}
 	for _, c := range s.Commits {
 		if !strings.Contains(s.Graph[c.Row], c.Short+" "+c.Subject) {
@@ -889,17 +901,17 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 		}
 	}
 	c := s.Comparison
-	if c.Problem != "" || c.Files != 1 || c.Commits != 1 || c.Added != 1 || c.Deleted != 0 || c.MergeBase != s.Recent[1].OID {
+	if c.Problem != "" || c.Files != 1 || c.Commits != 1 || c.Added != 1 || c.Deleted != 0 || c.MergeBase != first.OID {
 		t.Fatalf("comparison: %+v", c)
 	}
 	got := inspect(DiffRequest{From: c.MergeBase, OID: c.Head})
 	if !strings.Contains(got, "+new text") || strings.Contains(got, "upstream") || strings.Contains(got, "dirty") || strings.Contains(got, "unknown") {
 		t.Fatal(got)
 	}
-	if got != inspect(DiffRequest{OID: s.Recent[0].OID}) {
+	if got != inspect(DiffRequest{OID: topic.OID}) {
 		t.Fatal("single commit mismatched comparison")
 	}
-	if got := inspect(DiffRequest{OID: s.Recent[1].OID}); !strings.Contains(got, "+root content") {
+	if got := inspect(DiffRequest{OID: first.OID}); !strings.Contains(got, "+root content") {
 		t.Fatal(got)
 	}
 	runGit(t, root, "add", "topic")
@@ -917,6 +929,52 @@ func TestInspectHistoryAndCompare(t *testing.T) {
 	runGit(t, root, "update-ref", "-d", "refs/remotes/origin/main")
 	if c := collect().Comparison; c.Problem == "" {
 		t.Fatalf("no main: %+v", c)
+	}
+}
+
+func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
+	root := initTestRepo(t)
+	runGit(t, root, "config", "user.email", "a@example.com")
+	runGit(t, root, "config", "user.name", "a")
+	commit := func(subject string) { runGit(t, root, "commit", "-q", "--allow-empty", "-m", subject) }
+	collect := func() State {
+		t.Helper()
+		s, err := Collect(context.Background(), root, Options{})
+		if err != nil || len(s.Warnings) != 0 {
+			t.Fatalf("collect: %v %v", err, s.Warnings)
+		}
+		return s
+	}
+	commit("shared")
+	runGit(t, root, "branch", "shared-base")
+	runGit(t, root, "checkout", "-q", "-b", "unrelated")
+	commit("someone else")
+	runGit(t, root, "checkout", "-q", "-b", "server", "shared-base")
+	commit("to pull")
+	runGit(t, root, "checkout", "-q", "-b", "topic", "shared-base")
+	commit("to push")
+	runGit(t, root, "branch", "-q", "--set-upstream-to=server")
+
+	s := collect()
+	if s.Ahead != 1 || s.Behind != 1 || s.UpstreamGone {
+		t.Fatalf("distance: %+v", s)
+	}
+	marks := map[string][3]bool{}
+	for _, c := range s.Recent {
+		marks[c.Subject] = [3]bool{c.Head, c.Unpushed, c.Unpulled}
+	}
+	want := map[string][3]bool{"to push": {true, true, false}, "to pull": {false, false, true}, "shared": {}}
+	if !maps.Equal(marks, want) {
+		t.Fatalf("marks = %v, want %v", marks, want)
+	}
+	if len(s.Commits) != 4 {
+		t.Fatalf("the full graph should keep unrelated branches: %v", s.Graph)
+	}
+
+	runGit(t, root, "branch", "-q", "-D", "server")
+	s = collect()
+	if !s.UpstreamGone || s.Upstream != "server" || len(s.Recent) != 2 || s.Recent[0].Unpushed {
+		t.Fatalf("missing upstream: %+v", s)
 	}
 }
 

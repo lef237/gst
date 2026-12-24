@@ -51,13 +51,17 @@ func Render(state gitstate.State, opts Options) string {
 func RenderTab(state gitstate.State, active Tab, opts Options) string {
 	opts = normalizeOptions(opts)
 
+	footer := footerLines(active, opts)
+	bodyHeight := tabBodyHeight(opts, len(footer))
 	prefix := []string{header(state, opts)}
+	if active != TabOverview || opts.Detail != nil || bodyHeight < stripHeight {
+		// The overview shows this in its status strip instead.
+		prefix[0] = truncate(prefix[0]+"  "+syncSummary(state, opts), opts.Width)
+	}
 	if opts.Interactive {
 		prefix = append(prefix, tabBar(active, opts))
 	}
 
-	footer := footerLines(active, opts)
-	bodyHeight := tabBodyHeight(opts, len(footer))
 	body := renderTabBody(state, active, opts, bodyHeight)
 	if opts.Interactive {
 		return composeWithFooter(prefix, body, footer, opts.Height)
@@ -480,18 +484,7 @@ func header(state gitstate.State, opts Options) string {
 	if head == "" {
 		head = "no commits"
 	}
-	sync := "no upstream"
-	if state.Upstream != "" {
-		sync = state.Upstream + "  " + color(opts, "in sync", green)
-		if state.Ahead+state.Behind > 0 {
-			sync = state.Upstream + "  " + color(opts, fmt.Sprintf("%d ahead  %d behind", state.Ahead, state.Behind), yellow)
-		}
-	}
-	if state.Detached {
-		sync = "detached HEAD"
-	}
-	prefix := color(opts, safeText(name), cyanBold) + "  " + color(opts, branch, whiteBold) + " @ " + head
-	return truncate(prefix+"  "+sync, opts.Width)
+	return truncate(color(opts, safeText(name), cyanBold)+"  "+color(opts, branch, whiteBold)+" @ "+head, opts.Width)
 }
 
 func safeText(s string) string {
@@ -556,145 +549,11 @@ func fileLine(f gitstate.File, width int, opts Options) string {
 	return truncate(left, width)
 }
 
-func workspaceSummary(state gitstate.State, opts Options) string {
-	c := state.Counts
-	if len(state.Files) == 0 {
-		return color(opts, "Workspace  clean", green)
-	}
-	title := color(opts, "Changes", cyanBold) + "  " + count(len(state.Files), "file")
-	if c.Conflicted > 0 {
-		title += color(opts, "  "+count(c.Conflicted, "conflict"), red)
-	}
-	return title + color(opts, fmt.Sprintf("  %d staged", c.Staged), green) + color(opts, fmt.Sprintf("  %d modified", c.Modified), yellow) + color(opts, fmt.Sprintf("  %d new", c.Untracked), magenta)
-}
-
-type overviewRow struct {
-	text string
-	item int
-}
-
-// Reserve space for both lists, then give unused rows to the longer one.
-func overviewRows(state gitstate.State, opts Options, height int) []overviewRow {
-	var rows []overviewRow
-	add := func(text string, item int) { rows = append(rows, overviewRow{truncate(text, opts.Width), item}) }
-	if alert := attentionLines(state, opts); len(alert) > 0 {
-		add(color(opts, "attention", red)+"  "+alert[0], -1)
-		for _, line := range alert[1:] {
-			if len(rows) >= height-5 {
-				break
-			}
-			if line != "" {
-				add("  "+line, -1)
-			}
-		}
-	}
-	if len(state.Warnings) > 0 {
-		add(color(opts, fmt.Sprintf("! %d warnings  ", len(state.Warnings))+safeText(state.Warnings[0]), yellow), -1)
-	}
-	if height-len(rows) >= 6 {
-		item := -1
-		summary := fmt.Sprintf("stash %d  tags %d", len(state.Stashes), len(state.Tags))
-		comparison := state.Comparison
-		if comparison.Base != "" && state.Branch != comparison.Base {
-			item = CompareRow
-			summary = comparisonSummary(comparison, opts) + "   " + summary
-		} else {
-			locals := 0
-			for _, ref := range state.Refs {
-				if !ref.Remote {
-					locals++
-				}
-			}
-			summary = fmt.Sprintf("branches %d  ", locals) + summary
-			if len(state.Tags) > 0 {
-				summary += "  latest " + state.Tags[0].Name
-			}
-		}
-		add(summary, item)
-	}
-	files := PrioritizedFiles(state.Files)
-	commits := state.Recent
-	room := max(0, height-len(rows)-2)
-	frows := min(len(files), max(room/2, room-len(commits)))
-	crows := min(len(commits), room-frows)
-	if len(files) > 0 && frows == 0 && opts.Cursor < len(files) {
-		frows = 1
-		crows = 0
-	}
-	if len(commits) > 0 && crows == 0 && opts.Cursor >= len(files) {
-		crows = 1
-		frows = 0
-	}
-	start := clampScroll(opts.Cursor-frows+1, len(files), frows)
-	title := workspaceSummary(state, opts)
-	if frows > 0 && frows < len(files) {
-		span := color(opts, fmt.Sprintf("  [%d-%d/%d]", start+1, start+frows, len(files)), dim)
-		title = truncate(title, opts.Width-visibleLen(span)) + span
-	}
-	if frows > 0 || len(files) == 0 {
-		add(title, -1)
-	}
-	for i := start; i < start+frows; i++ {
-		add(cursorLine(fileLine(files[i], opts.Width-2, opts), i, opts), i)
-	}
-	if len(commits) == 0 {
-		add(color(opts, "No commits yet", dim), -1)
-	} else if crows > 0 {
-		offset := clampScroll(opts.Cursor-len(files)-crows+1, len(commits), crows)
-		title := color(opts, "Recent commits", cyanBold)
-		if crows < len(commits) {
-			title += color(opts, fmt.Sprintf("  [%d-%d/%d]", offset+1, offset+crows, len(commits)), dim)
-		}
-		add(title, -1)
-		for i := offset; i < offset+crows; i++ {
-			c := commits[i]
-			text := color(opts, c.Short, yellow) + "  " + safeText(c.Subject)
-			add(cursorLine(text, len(files)+i, opts), len(files)+i)
-		}
-	}
-	return rows
-}
-
 func cursorLine(line string, i int, opts Options) string {
 	if opts.Interactive && opts.Cursor == i {
 		return color(opts, "> ", cyanBold) + line
 	}
 	return "  " + line
-}
-
-func attentionLines(state gitstate.State, opts Options) []string {
-	if !state.Operation.InProgress && state.Counts.Conflicted == 0 {
-		return nil
-	}
-	var lines []string
-	if state.Operation.InProgress {
-		lines = append(lines, color(opts, fmt.Sprintf("%s in progress", state.Operation.Kind), red))
-	}
-	if state.Counts.Conflicted > 0 {
-		lines = append(lines, color(opts, fmt.Sprintf("%d conflicted file(s)", state.Counts.Conflicted), red))
-		for _, file := range conflictFiles(state) {
-			lines = append(lines, truncate(fmt.Sprintf("%s %s", colorFileStatus(file.Status, opts), safeText(file.Path)), 120))
-		}
-	}
-	lines = append(lines, "")
-	lines = append(lines, "next action:")
-	if state.Counts.Conflicted > 0 {
-		lines = append(lines, "1. resolve conflicted files")
-		lines = append(lines, "2. git add <resolved files>")
-		if state.Operation.ContinueCommand != "" {
-			lines = append(lines, "3. "+state.Operation.ContinueCommand)
-		}
-	} else if state.Operation.ContinueCommand != "" {
-		lines = append(lines, state.Operation.ContinueCommand)
-	}
-	if state.Operation.SkipCommand != "" {
-		lines = append(lines, "skip: "+state.Operation.SkipCommand)
-	}
-	if state.Operation.AbortCommand != "" {
-		lines = append(lines, "abort: "+state.Operation.AbortCommand)
-	}
-	lines = append(lines, "press t to compare with native git status")
-	return lines
 }
 
 func graphScrollPanel(title string, state gitstate.State, width, height int, opts Options) string {
@@ -755,16 +614,6 @@ func filePriority(file gitstate.File) int {
 	default:
 		return 4
 	}
-}
-
-func conflictFiles(state gitstate.State) []gitstate.File {
-	var files []gitstate.File
-	for _, file := range state.Files {
-		if file.Kind == "conflict" {
-			files = append(files, file)
-		}
-	}
-	return files
 }
 
 func colorFileStatus(status string, opts Options) string {
@@ -870,6 +719,8 @@ func branchLines(state gitstate.State, width int, opts Options) []string {
 		lines = append(lines, color(opts, "this branch has no upstream; push/pull has no default partner", yellow))
 	} else {
 		switch {
+		case state.UpstreamGone:
+			lines = append(lines, color(opts, "the upstream branch is missing locally; it was deleted or not fetched yet", yellow))
 		case state.Ahead == 0 && state.Behind == 0:
 			lines = append(lines, color(opts, "current branch is synchronized with upstream", green))
 		case state.Ahead > 0 && state.Behind == 0:
@@ -952,7 +803,7 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"Enter     open selected diff (or click a row with mouse enabled)",
 		"Esc       go back to the same selection",
 		"n/p       next / previous commit in a commit diff",
-		"p         toggle overview preview at 120 columns and 12 rows or more",
+		"p         show or hide the overview diff preview at 100 columns or more",
 		"c         committed changes since the merge base with main",
 		"          uses origin/main if local main is missing",
 		"y         copy the open detail, comparison or overview preview",
@@ -971,7 +822,9 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"r         refresh immediately",
 		"",
 		color(opts, "views", cyanBold),
-		"overview  sync, changed files, and recent commits on HEAD",
+		"overview  distance to upstream and main, changes, and a commit graph",
+		"          ^ marks commits to push, v marks commits to pull",
+		"          the graph covers HEAD, its upstream and main",
 		"diff      current staged and worktree patch",
 		"graph     normal graph; press a for detailed --all graph",
 		"files     index and worktree changes",
@@ -1076,29 +929,6 @@ func clampScroll(scroll, total, rows int) int {
 	}
 	maxScroll := max(0, total-rows)
 	return min(scroll, maxScroll)
-}
-
-func joinPanels(ll []string, right string, leftW int) string {
-	rr := strings.Split(right, "\n")
-	rows := max(len(ll), len(rr))
-	var b strings.Builder
-	for i := 0; i < rows; i++ {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		l := ""
-		if i < len(ll) {
-			l = ll[i]
-		}
-		r := ""
-		if i < len(rr) {
-			r = rr[i]
-		}
-		b.WriteString(padRight(l, leftW))
-		b.WriteString("  ")
-		b.WriteString(r)
-	}
-	return b.String()
 }
 
 func kv(k, v string) string {
