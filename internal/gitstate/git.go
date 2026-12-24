@@ -193,7 +193,7 @@ func Collect(ctx context.Context, dir string, opts Options) (State, error) {
 		}
 	})
 	run(func() {
-		if out, err := git(ctx, root, "stash", "list", "--date=relative", "--pretty=format:%gd|%cr|%s"); err == nil {
+		if out, err := git(ctx, root, "stash", "list", "--pretty=format:%gd|%cr|%s"); err == nil {
 			state.Stashes = parseStashes(out)
 		} else {
 			warn(err)

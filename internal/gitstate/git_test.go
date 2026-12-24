@@ -978,6 +978,14 @@ func TestRecentHistoryMarksDistanceToUpstream(t *testing.T) {
 	}
 }
 
+func TestStashesKeepTheirIndex(t *testing.T) {
+	root := initRepoWithStash(t)
+	s, err := Collect(context.Background(), root, Options{})
+	if err != nil || len(s.Stashes) != 1 || s.Stashes[0].Name != "stash@{0}" || !strings.HasSuffix(s.Stashes[0].Age, "ago") {
+		t.Fatalf("%v %+v", err, s.Stashes)
+	}
+}
+
 func TestFileStatsAndLiteralDiff(t *testing.T) {
 	root := initTestRepo(t)
 	ctx := context.Background()
