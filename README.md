@@ -129,6 +129,11 @@ right.
 | `y` | Copy the open detail, comparison or overview preview. |
 | `d` / `u`, `f` / `b` | Move half a page or a full page. Home / End jump to the edges. |
 
+Full-width letters work like the ASCII keys. While a Japanese or other IME is
+composing, terminals send nothing to `gst`, so the text appears after the key
+hints on the last row. When other text such as kana arrives, a notice asks you to
+switch the input mode.
+
 In the overview, the `STAGED` and `NOT STAGED` rows of a file open the matching
 side. New files include untracked content. The full diff and clipboard retain the
 patch headers hidden in the preview.

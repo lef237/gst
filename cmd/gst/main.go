@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lef237/gst/internal/gitstate"
 	"github.com/lef237/gst/internal/ui"
@@ -251,6 +253,9 @@ func run(args []string) int {
 			switch key {
 			case "q", "Q", "\x03":
 				return 0
+			case imeKey:
+				notice = "IME is on: switch to ASCII input"
+				forceDraw = true
 			case "esc":
 				if nativeStatus {
 					nativeStatus = false
@@ -605,8 +610,16 @@ func (d *frameDrawer) reset() {
 
 func (d *frameDrawer) draw(frame string) {
 	if out := d.render(frame); out != "" {
-		fmt.Print(out)
+		fmt.Print(out + parkCursor(frame))
 	}
+}
+
+// parkCursor leaves the hidden cursor after the key hints. Terminals show text
+// that an IME has not committed yet at the cursor, and gst receives nothing until
+// then, so this is the only sign that the keys are going to the IME.
+func parkCursor(frame string) string {
+	last := frame[strings.LastIndex(frame, "\n")+1:]
+	return fmt.Sprintf("\x1b[%d;%dH", strings.Count(frame, "\n")+1, ui.VisibleWidth(last)+2)
 }
 
 func (d *frameDrawer) render(frame string) string {
@@ -815,7 +828,12 @@ func decodeKeys(ctx context.Context, chunks <-chan []byte) <-chan string {
 			for len(pending) > 0 {
 				key := "esc"
 				used := 1
-				if pending[0] != '\x1b' || len(pending) == 1 || pending[1] == '[' || pending[1] == 'O' {
+				if pending[0] != '\x1b' {
+					key, used = decodeText(pending, expired || chunks == nil)
+					if used == 0 {
+						break
+					}
+				} else if len(pending) == 1 || pending[1] == '[' || pending[1] == 'O' {
 					r := bytes.NewReader(pending[1:])
 					parsed, err := parseKey(r, pending[0])
 					if err == io.EOF && !expired && chunks != nil && len(pending) < 128 {
@@ -847,6 +865,59 @@ func decodeKeys(ctx context.Context, chunks <-chan []byte) <-chan string {
 		}
 	}()
 	return keys
+}
+
+// imeKey stands for text that is not a command, such as kana.
+const imeKey = "ime"
+
+// decodeText reads one key from input that does not start with an escape. Full-
+// width letters count as the keys they stand for. Other text comes from an IME
+// or a paste, so the whole run becomes a single imeKey: acting on the letters
+// inside it would trigger commands nobody asked for. It uses no bytes while the
+// last character is still incomplete, unless final says nothing will follow.
+func decodeText(input []byte, final bool) (key string, used int) {
+	if input[0] < ' ' || input[0] == 0x7f {
+		return string(input[:1]), 1
+	}
+	run := input
+	if i := bytes.IndexFunc(input, unicode.IsControl); i > 0 {
+		run = input[:i]
+	} else if !final {
+		last := len(run) - 1
+		for last > 0 && !utf8.RuneStart(run[last]) {
+			last--
+		}
+		if !utf8.FullRune(run[last:]) {
+			return "", 0
+		}
+	}
+	for i := 0; i < len(run); {
+		r, size := utf8.DecodeRune(run[i:])
+		if r == utf8.RuneError && size == 1 {
+			if i == 0 {
+				return "", 1
+			}
+			break
+		}
+		if halfWidth(r) >= utf8.RuneSelf {
+			return imeKey, len(run)
+		}
+		i += size
+	}
+	r, size := utf8.DecodeRune(run)
+	return string(halfWidth(r)), size
+}
+
+// halfWidth maps the full-width forms of ASCII to ASCII. They run from U+FF01
+// to U+FF5E in the same order. The full-width space is U+3000.
+func halfWidth(r rune) rune {
+	switch {
+	case r == 0x3000:
+		return ' '
+	case r >= 0xff01 && r <= 0xff5e:
+		return r - 0xff01 + '!'
+	}
+	return r
 }
 
 func parseKey(reader io.ByteReader, b byte) (string, error) {

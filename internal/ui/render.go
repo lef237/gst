@@ -794,6 +794,11 @@ func padRight(s string, width int) string {
 	return s + strings.Repeat(" ", max(0, width-visibleLen(s)))
 }
 
+// VisibleWidth is the number of terminal columns s takes, ignoring colors.
+func VisibleWidth(s string) int {
+	return visibleLen(s)
+}
+
 func visibleLen(s string) int {
 	n := 0
 	inEsc := false
