@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +323,26 @@ func TestSelectionFollowsFileBetweenGroups(t *testing.T) {
 	n.refresh(both, both)
 	if req, _ := n.selection(both); !req.Untracked {
 		t.Fatal(n, req)
+	}
+}
+
+func TestPrintOnceEndsWithNewline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if out, err := exec.Command("git", "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	stdout := os.Stdout
+	defer func() { os.Stdout = stdout }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	code := run([]string{"--once"})
+	w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil || code != 0 || !strings.HasSuffix(string(out), "\n") || strings.HasSuffix(string(out), "\n\n") {
+		t.Fatalf("%d %v %q", code, err, out)
 	}
 }
 

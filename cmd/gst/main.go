@@ -353,7 +353,7 @@ func printOnce(ctx context.Context, opts gitstate.Options, render ui.Options) in
 		fmt.Fprintf(os.Stderr, "gst: %v\n", err)
 		return 1
 	}
-	fmt.Print(ui.Render(state, render))
+	fmt.Println(ui.Render(state, render))
 	return 0
 }
 
