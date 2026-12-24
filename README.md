@@ -10,36 +10,9 @@ Select a file or commit with `j` / `k`, and press `Enter` to inspect the diff.
 Press `Esc` to return to the same row. To review everything the current branch
 adds, press `c`.
 
-```text
-project  feature/login @ 10fcb01
-[1:overview] 2:diff 3:graph 4:repo
-pull 1  <|>>  2 push  origin/feature/login    main +5 commits    stash 1    tag v0.1.0    branches 2
-+- changes  6 files ----------------------------+  +- commit graph  ^ unpushed  v unpulled --------+
-| STAGED 2                                      |  |   * 10fcb01 ^ (HEAD) fix(cmd): default login. |
-| >  M .../api/router.go      +9 -0  ++++       |  |   | * f50520a v (origin/feature/login) remot. |
-|    M .../api/server.go     +41 -16 ++++++---  |  |   | | * 848e232 (origin/main, main) chore: b. |
-| NOT STAGED 3                                  |  |   * | | d1ace33 ^ feat(cmd): wire login flag  |
-|    M cmd/main.go            +1 -0  ++         |  |   |/ /                                        |
-|    M docs/usage.md          +0 -4  ---        |  |   * | f24a8fa feat(api): add login route ste. |
-|    M .../api/server.go      +1 -0  ++         |  |   * | 40546e7 feat(api): add login route ste. |
-| UNTRACKED 2                                   |  |   * | c1f9c6b feat(api): add login route ste. |
-|    ? .../api/session.go    +60 -0  ++++++++++ |  |   |/                                          |
-|    ? notes.txt              +1 -0  ++         |  |   * 940f009 (tag: v0.1.0) docs: revise usage. |
-+-----------------------------------------------+  |   * 70efebf docs: revise usage part 4         |
-+- to push  2 commits  1 file ------------------+  |   * 2f477f2 docs: revise usage part 3         |
-|   cmd/main.go +2 -0  ++                       |  |   * 2361d40 docs: revise usage part 2         |
-+-----------------------------------------------+  |   * 6db7beb docs: revise usage part 1         |
-+- branches  2 ---------------------------------+  |   * 655914b initial import                    |
-| * feature/login  ^2 v1        2 hours ago     |  +-----------------------------------------------+
-|   main           no upstream  2 hours ago     |
-+-----------------------------------------------+
-+- stash  1 ------------------------------------+
-| stash@{0}  2 hours ago  WIP on feature/login. |
-+-----------------------------------------------+
-```
+![The gst overview: staged, unstaged and untracked files on the left, the commit graph on the right, and the distance to the upstream above them](docs/overview.png)
 
-[Demo of an earlier version](https://youtu.be/EMO3DaNkqT0) ·
-[Earlier screenshot](https://github.com/user-attachments/assets/09fd03cf-2781-4d9f-b73d-f057e9e1ac90)
+[Demo of an earlier version](https://youtu.be/EMO3DaNkqT0)
 
 ## Motivation
 
