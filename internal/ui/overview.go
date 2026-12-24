@@ -46,29 +46,22 @@ type Change struct {
 	Group Group
 }
 
-// FileChange is the single row a file gets in the Files tab. A file with both
-// staged and unstaged edits opens on its worktree side.
-func FileChange(f gitstate.File) Change {
-	switch f.Kind {
-	case "conflict":
-		return Change{f, Conflicts}
-	case "staged":
-		return Change{f, Staged}
-	case "untracked":
-		return Change{f, Untracked}
-	default:
-		return Change{f, NotStaged}
-	}
-}
-
 // Changes groups files in the order git status prints them. Like git status, a
 // file with staged and unstaged edits appears in both groups.
 func Changes(files []gitstate.File) []Change {
 	out := make([]Change, 0, len(files))
 	for _, f := range files {
-		out = append(out, FileChange(f))
-		if f.Kind == "staged+worktree" {
+		switch f.Kind {
+		case "conflict":
+			out = append(out, Change{f, Conflicts})
+		case "staged":
 			out = append(out, Change{f, Staged})
+		case "untracked":
+			out = append(out, Change{f, Untracked})
+		case "staged+worktree":
+			out = append(out, Change{f, Staged}, Change{f, NotStaged})
+		default:
+			out = append(out, Change{f, NotStaged})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

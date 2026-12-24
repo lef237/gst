@@ -185,7 +185,6 @@ func run(args []string) int {
 			if result.err != nil {
 				return failTUI(result.err)
 			}
-			result.state.Files = ui.PrioritizedFiles(result.state.Files)
 			nav.refresh(state, result.state)
 			if loader.key.Name != "" {
 				// Leave a stable preview alone when the watch tick changed nothing.

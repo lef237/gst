@@ -70,24 +70,34 @@ func fitSections(all []section, height, frame int) []section {
 	return all
 }
 
-// column pads cells to the widest one.
-func column(cells []string) []string {
-	width := 0
-	for _, cell := range cells {
-		width = max(width, visibleLen(cell))
+// table pads every column but the last to its widest cell.
+func table(rows [][]string) []string {
+	var widths []int
+	for _, row := range rows {
+		for i, cell := range row {
+			if i == len(widths) {
+				widths = append(widths, 0)
+			}
+			widths[i] = max(widths[i], visibleLen(cell))
+		}
 	}
-	out := make([]string, len(cells))
-	for i, cell := range cells {
-		out[i] = padRight(cell, width)
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		for j, cell := range row {
+			if j < len(row)-1 {
+				cell = padRight(cell, widths[j]) + "  "
+			}
+			lines[i] += cell
+		}
 	}
-	return out
+	return lines
 }
 
-// recentBranches puts the current branch first and then the latest work.
-func recentBranches(state gitstate.State, opts Options) []string {
+// latestBranches puts the current branch first and then the latest work.
+func latestBranches(state gitstate.State, remote bool) []gitstate.Ref {
 	var refs []gitstate.Ref
 	for _, ref := range state.Refs {
-		if !ref.Remote {
+		if ref.Remote == remote {
 			refs = append(refs, ref)
 		}
 	}
@@ -97,20 +107,23 @@ func recentBranches(state gitstate.State, opts Options) []string {
 		}
 		return refs[i].Updated > refs[j].Updated
 	})
-	names, distances := make([]string, len(refs)), make([]string, len(refs))
-	for i, ref := range refs {
-		names[i] = "  " + truncate(safeText(ref.Name), 28)
-		if ref.Current {
-			names[i] = color(opts, "* "+truncate(safeText(ref.Name), 28), green)
-		}
-		distances[i] = branchDistance(ref, opts)
+	return refs
+}
+
+func branchName(ref gitstate.Ref, width int, opts Options) string {
+	name := truncate(safeText(ref.Name), width)
+	if ref.Current {
+		return color(opts, "* "+name, green)
 	}
-	names, distances = column(names), column(distances)
-	lines := make([]string, len(refs))
-	for i, ref := range refs {
-		lines[i] = names[i] + "  " + distances[i] + "  " + color(opts, ref.Age, dim)
+	return "  " + name
+}
+
+func recentBranches(state gitstate.State, opts Options) []string {
+	var rows [][]string
+	for _, ref := range latestBranches(state, false) {
+		rows = append(rows, []string{branchName(ref, 28, opts), branchDistance(ref, opts), color(opts, ref.Age, dim)})
 	}
-	return lines
+	return table(rows)
 }
 
 func branchDistance(ref gitstate.Ref, opts Options) string {
@@ -133,29 +146,19 @@ func branchDistance(ref gitstate.Ref, opts Options) string {
 }
 
 func recentStashes(state gitstate.State, opts Options) []string {
-	names, ages := make([]string, len(state.Stashes)), make([]string, len(state.Stashes))
-	for i, s := range state.Stashes {
-		names[i], ages[i] = color(opts, s.Name, yellow), color(opts, s.Age, dim)
+	var rows [][]string
+	for _, s := range state.Stashes {
+		rows = append(rows, []string{color(opts, s.Name, yellow), color(opts, s.Age, dim), safeText(s.Message)})
 	}
-	names, ages = column(names), column(ages)
-	lines := make([]string, len(names))
-	for i, s := range state.Stashes {
-		lines[i] = names[i] + "  " + ages[i] + "  " + safeText(s.Message)
-	}
-	return lines
+	return table(rows)
 }
 
 func recentTags(state gitstate.State, opts Options) []string {
-	names, ages := make([]string, len(state.Tags)), make([]string, len(state.Tags))
-	for i, tag := range state.Tags {
-		names[i], ages[i] = color(opts, safeText(tag.Name), cyan), color(opts, tag.Age, dim)
+	var rows [][]string
+	for _, tag := range state.Tags {
+		rows = append(rows, []string{color(opts, safeText(tag.Name), cyan), color(opts, tag.Age, dim), safeText(tag.Subject)})
 	}
-	names, ages = column(names), column(ages)
-	lines := make([]string, len(names))
-	for i, tag := range state.Tags {
-		lines[i] = names[i] + "  " + ages[i] + "  " + safeText(tag.Subject)
-	}
-	return lines
+	return table(rows)
 }
 
 // unpushed lists the files of the commits that only exist here. A branch without

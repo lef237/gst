@@ -56,12 +56,6 @@ func items(s gitstate.State, tab ui.Tab) ([]ui.Change, []gitstate.Commit) {
 		return ui.Changes(s.Files), s.Recent
 	case ui.TabGraph:
 		return nil, s.Commits
-	case ui.TabFiles:
-		files := make([]ui.Change, len(s.Files))
-		for i, f := range s.Files {
-			files[i] = ui.FileChange(f)
-		}
-		return files, nil
 	}
 	return nil, nil
 }
@@ -87,7 +81,7 @@ func findChange(changes []ui.Change, want ui.Change) (index int, moved bool) {
 // Retain the actual selection across refreshes, including when a newly
 // staged file moves up or a new commit arrives at the top of the graph.
 func (n *navigation) refresh(old, next gitstate.State) {
-	for _, tab := range []ui.Tab{ui.TabOverview, ui.TabGraph, ui.TabFiles} {
+	for _, tab := range []ui.Tab{ui.TabOverview, ui.TabGraph} {
 		files, commits := items(old, tab)
 		newFiles, newCommits := items(next, tab)
 		i := n.cursor[tab]
@@ -165,7 +159,7 @@ func (n *navigation) move(s gitstate.State, delta int) {
 		n.compareScroll = advance(n.compareScroll)
 	case n.detail:
 		n.detailScroll = advance(n.detailScroll)
-	case n.tab == ui.TabOverview || n.tab == ui.TabFiles || n.tab == ui.TabGraph:
+	case n.tab == ui.TabOverview || n.tab == ui.TabGraph:
 		files, commits := items(s, n.tab)
 		n.cursor[n.tab] = min(max(0, len(files)+len(commits)-1), advance(n.cursor[n.tab]))
 	default:
@@ -369,7 +363,7 @@ func (n *navigation) renderOptions(ctx context.Context, s gitstate.State, opts u
 	} else if !n.help && l.pending {
 		l.reset()
 	}
-	if active == ui.TabGraph || active == ui.TabFiles {
+	if active == ui.TabGraph {
 		opts.Scroll = ui.ListScroll(s, active, opts)
 	}
 	opts.Scroll = min(opts.Scroll, ui.MaxScroll(s, active, opts))

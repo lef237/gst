@@ -172,18 +172,18 @@ func TestParseKeyIgnoresNonClickMouseSequences(t *testing.T) {
 }
 
 func TestTabClickSelectsRenderedTab(t *testing.T) {
-	tab, ok := tabClick(mouseKey(2, 39), ui.TabOverview, false, true, 120)
-	if !ok || tab != ui.TabBranches {
-		t.Fatalf("tab click = %v, %v; want branches", tab, ok)
+	tab, ok := tabClick(mouseKey(2, 30), ui.TabOverview, false, true, 120)
+	if !ok || tab != ui.TabRepo {
+		t.Fatalf("tab click = %v, %v; want repo", tab, ok)
 	}
 
-	if tab, ok := tabClick(mouseKey(3, 39), ui.TabOverview, false, true, 120); ok {
+	if tab, ok := tabClick(mouseKey(3, 30), ui.TabOverview, false, true, 120); ok {
 		t.Fatalf("click outside tab row should be ignored, got %v", tab)
 	}
-	if tab, ok := tabClick(mouseKey(2, 39), ui.TabOverview, true, true, 120); ok {
+	if tab, ok := tabClick(mouseKey(2, 30), ui.TabOverview, true, true, 120); ok {
 		t.Fatalf("native status click should be ignored, got %v", tab)
 	}
-	if tab, ok := tabClick(mouseKey(2, 39), ui.TabOverview, false, false, 120); ok {
+	if tab, ok := tabClick(mouseKey(2, 30), ui.TabOverview, false, false, 120); ok {
 		t.Fatalf("loading click should be ignored, got %v", tab)
 	}
 }
@@ -192,14 +192,14 @@ func TestTabNavigationWraps(t *testing.T) {
 	if got := nextTab(ui.TabOverview); got != ui.TabDiff {
 		t.Fatalf("next overview = %v, want diff", got)
 	}
-	if got := previousTab(ui.TabOverview); got != ui.TabRemote {
-		t.Fatalf("previous overview = %v, want remote", got)
+	if got := previousTab(ui.TabOverview); got != ui.TabRepo {
+		t.Fatalf("previous overview = %v, want repo", got)
 	}
 	if got := nextTab(ui.TabHelp); got != ui.TabOverview {
 		t.Fatalf("next help = %v, want overview", got)
 	}
-	if got := previousTab(ui.TabHelp); got != ui.TabRemote {
-		t.Fatalf("previous help = %v, want remote", got)
+	if got := previousTab(ui.TabHelp); got != ui.TabRepo {
+		t.Fatalf("previous help = %v, want repo", got)
 	}
 }
 

@@ -101,8 +101,6 @@ func ItemAt(state gitstate.State, active Tab, opts Options, row, col int) (int, 
 	}
 	idx := row - 4 + opts.Scroll
 	switch active {
-	case TabFiles:
-		return idx, idx < len(state.Files)
 	case TabGraph:
 		for i, c := range state.Commits {
 			if c.Row == idx {

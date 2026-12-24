@@ -12,7 +12,7 @@ adds, press `c`.
 
 ```text
 project  feature/login @ 10fcb01
-[1:overview] 2:diff 3:graph 4:files 5:branches 6:stash 7:refs 8:remote
+[1:overview] 2:diff 3:graph 4:repo
 pull 1  <|>>  2 push  origin/feature/login    main +5 commits    stash 1    tag v0.1.0    branches 2
 +- changes  6 files ----------------------------+  +- commit graph  ^ unpushed  v unpulled --------+
 | STAGED 2                                      |  |   * 10fcb01 ^ (HEAD) fix(cmd): default login. |
@@ -120,7 +120,7 @@ right.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, down / up | Select a file or commit in Overview, Graph or Files. Scroll in other views. |
+| `j` / `k`, down / up | Select a file or commit in Overview or Graph. Scroll in other views. |
 | `Enter` | Open the selected file or commit in a full-width diff. |
 | `Esc` | Return to the previous view and selection. |
 | `s` | Switch worktree / staged in Diff or when inspecting a file with both kinds of changes. |
@@ -130,10 +130,8 @@ right.
 | `d` / `u`, `f` / `b` | Move half a page or a full page. Home / End jump to the edges. |
 
 In the overview, the `STAGED` and `NOT STAGED` rows of a file open the matching
-side. In the Files tab, such a file has one row: `S` shows the staged line
-counts and `W` shows the worktree counts, and opening it shows worktree edits
-first. New files include untracked content. The full diff and clipboard retain
-the patch headers hidden in the preview.
+side. New files include untracked content. The full diff and clipboard retain the
+patch headers hidden in the preview.
 
 For a commit, the diff is relative to its first parent, including for merges.
 The first commit shows all files it introduced. The overview graph covers HEAD,
@@ -189,11 +187,7 @@ Use Tab or the left/right arrows to move between views. Press `?` for help,
 | `1` | Overview | Distance to upstream and default branch, grouped changes, commit graph, stashes and tags |
 | `2` | Diff | Worktree and staged patches |
 | `3` | Graph | Local and remote history. Press `a` for the detailed `--all` graph |
-| `4` | Files | All changed files, with conflicts first |
-| `5` | Branches | Local branches and their upstream relationships |
-| `6` | Stash | Temporary saved work |
-| `7` | Refs | Branches and tags with their ages |
-| `8` | Remote | Remote URLs, stash entries and collection warnings |
+| `4` | Repo | All branches, stashes, remotes and tags, and collection warnings |
 
 The overview highlights conflicts and operations in progress. Commands
 displayed in this guidance are suggestions for you to run separately.

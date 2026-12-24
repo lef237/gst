@@ -63,29 +63,6 @@ func TestRenderGraphAllMode(t *testing.T) {
 	}
 }
 
-func TestTabAtColumnMatchesRenderedTabBar(t *testing.T) {
-	tab, ok := TabAtColumn(TabOverview, Options{Width: 120}, 39)
-	if !ok || tab != TabBranches {
-		t.Fatalf("click on branches column = %v, %v; want branches", tab, ok)
-	}
-
-	tab, ok = TabAtColumn(TabBranches, Options{Width: 120}, 35)
-	if !ok || tab != TabBranches {
-		t.Fatalf("click on active branches bracket = %v, %v; want branches", tab, ok)
-	}
-
-	tab, ok = TabAtColumn(TabHelp, Options{Width: 120}, 39)
-	if !ok || tab != TabBranches {
-		t.Fatalf("click on help tab bar branches column = %v, %v; want branches", tab, ok)
-	}
-}
-
-func TestTabAtColumnIgnoresCompactTabBar(t *testing.T) {
-	if tab, ok := TabAtColumn(TabOverview, Options{Width: 35}, 10); ok {
-		t.Fatalf("compact tab bar should not map clicks, got %v", tab)
-	}
-}
-
 func TestRenderDiffTab(t *testing.T) {
 	state := gitstate.State{
 		RepoRoot: "/repo",
@@ -206,75 +183,6 @@ func TestScrollablePanelUsesOffset(t *testing.T) {
 	}
 }
 
-func TestFileTabScrollsLongLists(t *testing.T) {
-	state := gitstate.State{
-		RepoRoot: "/repo",
-		Branch:   "main",
-		Head:     "abcdef1",
-		Files: []gitstate.File{
-			{Status: ".M", Path: "one.go", Kind: "worktree"},
-			{Status: ".M", Path: "two.go", Kind: "worktree"},
-			{Status: ".M", Path: "three.go", Kind: "worktree"},
-			{Status: ".M", Path: "four.go", Kind: "worktree"},
-			{Status: ".M", Path: "five.go", Kind: "worktree"},
-			{Status: ".M", Path: "six.go", Kind: "worktree"},
-		},
-	}
-
-	out := RenderTab(state, TabFiles, Options{Width: 80, Height: 8, Interactive: true, Scroll: 2})
-	if !strings.Contains(out, "changed files 3-") || !strings.Contains(out, "three.go") || strings.Contains(out, "one.go") {
-		t.Fatalf("file tab should render with scroll offset:\n%s", out)
-	}
-	if got := MaxScroll(state, TabFiles, Options{Width: 80, Height: 8, Interactive: true}); got == 0 {
-		t.Fatalf("file tab should be scrollable")
-	}
-}
-
-func TestRenderBranchAndStashTabs(t *testing.T) {
-	state := gitstate.State{
-		RepoRoot: "/repo",
-		Branch:   "main",
-		Upstream: "origin/main",
-		Head:     "abcdef1",
-		Ahead:    1,
-		Behind:   2,
-		Refs:     []gitstate.Ref{{Name: "main", Hash: "abcdef1", Age: "now", Upstream: "origin/main", Current: true}},
-		Stashes:  []gitstate.Stash{{Name: "stash@{0}", Age: "2 hours ago", Message: "WIP on main"}},
-		Remotes:  []gitstate.Remote{{Name: "origin", Kind: "fetch", URL: "git@example.com:repo.git"}},
-		Warnings: nil,
-	}
-
-	branches := RenderTab(state, TabBranches, Options{Width: 90, Height: 16, Interactive: true})
-	if !strings.Contains(branches, "[5:branches]") || !strings.Contains(branches, "diverged") {
-		t.Fatalf("branch tab did not render branch relationship:\n%s", branches)
-	}
-
-	stash := RenderTab(state, TabStash, Options{Width: 90, Height: 12, Interactive: true})
-	if !strings.Contains(stash, "[6:stash]") || !strings.Contains(stash, "stash@{0}") {
-		t.Fatalf("stash tab did not render stash entry:\n%s", stash)
-	}
-}
-
-func TestRenderRefsTabIncludesTags(t *testing.T) {
-	state := gitstate.State{
-		RepoRoot: "/repo",
-		Branch:   "main",
-		Head:     "abcdef1",
-		Refs:     []gitstate.Ref{{Name: "main", Hash: "abcdef1", Age: "now", Current: true}},
-		Tags: []gitstate.Tag{
-			{Name: "v1.0.0", Hash: "abcdef1", Age: "2 days ago", Subject: "release v1", Annotated: true},
-			{Name: "v0.9.0", Hash: "1234567", Age: "3 days ago", Subject: "initial", Annotated: false},
-		},
-	}
-
-	out := RenderTab(state, TabRefs, Options{Width: 100, Height: 14, Interactive: true})
-	for _, want := range []string{"[7:refs]", "branches", "tags", "v1.0.0", "annotated", "release v1", "v0.9.0", "lightweight"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("refs tab missing %q:\n%s", want, out)
-		}
-	}
-}
-
 func TestRenderNarrowOverviewFitsWidth(t *testing.T) {
 	state := gitstate.State{
 		RepoRoot: "/very/long/repository/path/that/must/not/overflow",
@@ -317,7 +225,7 @@ func TestRenderNarrowOverviewKeepsChangesVisible(t *testing.T) {
 
 func TestRenderNarrowTabsFitWidth(t *testing.T) {
 	state := gitstate.State{RepoRoot: "/repo", Branch: "main", Head: "abcdef1"}
-	for _, tab := range []Tab{TabGraph, TabFiles, TabDiff, TabBranches, TabStash, TabRefs, TabRemote, TabHelp} {
+	for _, tab := range []Tab{TabGraph, TabDiff, TabRepo, TabHelp} {
 		out := RenderTab(state, tab, Options{Width: 35, Height: 10, Interactive: true})
 		assertFits(t, out, 35, 10)
 	}
@@ -350,20 +258,6 @@ func TestOverviewShowsConflictNextActions(t *testing.T) {
 	}
 }
 
-func TestFileLinesPrioritizeConflicts(t *testing.T) {
-	state := gitstate.State{
-		Files: []gitstate.File{
-			{Status: ".M", Path: "later.go", Kind: "worktree"},
-			{Status: "UU", Path: "first.go", Kind: "conflict"},
-		},
-	}
-	out := RenderTab(state, TabFiles, Options{Width: 80, Height: 15, Interactive: true})
-	first, second := strings.Index(out, "CONFLICT"), strings.Index(out, "WORKTREE")
-	if first < 0 || second < first {
-		t.Fatalf("expected conflicts first: %s", out)
-	}
-}
-
 func TestOverviewFitsBothListsAndCountsUniqueFiles(t *testing.T) {
 	state := gitstate.State{Head: "1234567", Branch: "blog", Upstream: "origin/blog", Ahead: 2, Stashes: []gitstate.Stash{{}}, Counts: gitstate.Counts{Staged: 1, Modified: 1},
 		Files:      []gitstate.File{{Path: "a.go", Status: "MM", Kind: "staged+worktree", Staged: gitstate.Stat{Known: true, Added: 3}, Worktree: gitstate.Stat{Known: true, Deleted: 4}}},
@@ -377,16 +271,6 @@ func TestOverviewFitsBothListsAndCountsUniqueFiles(t *testing.T) {
 				t.Fatalf("missing %q: %s", want, out)
 			}
 		}
-	}
-}
-
-func TestFileListIncludesAllChanges(t *testing.T) {
-	state := gitstate.State{Files: make([]gitstate.File, 40)}
-	state.Files[39].Path = "last.txt"
-	opts := Options{Width: 80, Height: 12, Interactive: true, Scroll: 39, Cursor: 39}
-	out := RenderTab(state, TabFiles, opts)
-	if !strings.Contains(out, "last.txt") {
-		t.Fatal(out)
 	}
 }
 
@@ -421,42 +305,6 @@ func TestExpandTabsWithColor(t *testing.T) {
 	}
 }
 
-func TestFileStatusUsesGitLikeColors(t *testing.T) {
-	opts := Options{Color: true}
-
-	mm := colorFileStatus("MM", opts)
-	if !strings.Contains(mm, string(green)+"M"+string(reset)) {
-		t.Fatalf("index status should be green: %q", mm)
-	}
-	if !strings.Contains(mm, string(red)+"M"+string(reset)) {
-		t.Fatalf("worktree status should be red: %q", mm)
-	}
-
-	worktreeOnly := colorFileStatus(".M", opts)
-	if !strings.HasPrefix(worktreeOnly, " ") || !strings.Contains(worktreeOnly, string(red)+"M"+string(reset)) {
-		t.Fatalf("worktree-only status should be blank then red: %q", worktreeOnly)
-	}
-
-	untracked := colorFileStatus("??", opts)
-	if untracked != string(red)+"??"+string(reset) {
-		t.Fatalf("untracked status should be red: %q", untracked)
-	}
-
-	stagedDelete := colorFileStatus("D.", opts)
-	if !strings.Contains(stagedDelete, string(green)+"D"+string(reset)) {
-		t.Fatalf("staged delete should be green: %q", stagedDelete)
-	}
-
-	conflict := colorFileStatus("UU", opts)
-	if strings.Count(conflict, string(red)) != 2 {
-		t.Fatalf("conflict status should color both columns red: %q", conflict)
-	}
-
-	if got := colorFileStatus("MM", Options{}); got != "MM" {
-		t.Fatalf("no-color status mismatch: %q", got)
-	}
-}
-
 func TestTruncateResetsActiveColor(t *testing.T) {
 	out := truncate(color(Options{Color: true}, "this message is too long", yellow), 10)
 	if !strings.Contains(out, string(yellow)) {
@@ -472,34 +320,40 @@ func TestTruncateResetsActiveColor(t *testing.T) {
 	}
 }
 
-func TestTabBarResponsiveModes(t *testing.T) {
-	wide := tabBar(TabBranches, Options{Width: 140})
-	if !strings.Contains(wide, "8:remote") || !strings.Contains(wide, "[5:branches]") {
-		t.Fatalf("wide tab bar should include all tabs:\n%s", wide)
+func TestTabBarFitsNarrowTerminals(t *testing.T) {
+	for _, tt := range []struct {
+		tab   Tab
+		width int
+		want  string
+	}{
+		{TabRepo, 140, "1:overview 2:diff 3:graph [4:repo]"},
+		{TabRepo, 34, "1:overview 2:diff 3:graph [4:repo]"},
+		{TabRepo, 33, "[4/4 repo]"},
+		{TabHelp, 41, "1:overview 2:diff 3:graph 4:repo [? help]"},
+		{TabHelp, 40, "[? help]"},
+	} {
+		if got := tabBar(tt.tab, Options{Width: tt.width}); got != tt.want {
+			t.Errorf("width %d: got %q, want %q", tt.width, got, tt.want)
+		}
 	}
-	if visibleLen(wide) > 140 {
-		t.Fatalf("wide tab bar overflowed: %d\n%s", visibleLen(wide), wide)
-	}
+}
 
-	medium := tabBar(TabBranches, Options{Width: 70})
-	if !strings.Contains(medium, "[5:branches]") || !strings.Contains(medium, "8:remote") {
-		t.Fatalf("medium tab bar should include all tabs:\n%s", medium)
+func TestTabAtColumnMatchesRenderedTabBar(t *testing.T) {
+	for _, active := range []Tab{TabOverview, TabGraph, TabRepo, TabHelp} {
+		opts := Options{Width: 80}
+		bar := tabBar(active, opts)
+		for i, name := range Tabs() {
+			col := strings.Index(bar, name) + 1
+			if got, ok := TabAtColumn(active, opts, col); !ok || got != Tab(i) {
+				t.Errorf("click on %s in %q = %v %v", name, bar, got, ok)
+			}
+		}
+		if got, ok := TabAtColumn(active, opts, 60); ok {
+			t.Errorf("click beside %q = %v", bar, got)
+		}
 	}
-	if visibleLen(medium) > 70 {
-		t.Fatalf("medium tab bar overflowed: %d\n%s", visibleLen(medium), medium)
-	}
-
-	narrow := tabBar(TabBranches, Options{Width: 30})
-	if !strings.Contains(narrow, "5/8") || !strings.Contains(narrow, "branches") {
-		t.Fatalf("narrow tab bar should keep current tab:\n%s", narrow)
-	}
-	if visibleLen(narrow) > 30 {
-		t.Fatalf("narrow tab bar overflowed: %d\n%s", visibleLen(narrow), narrow)
-	}
-
-	help := tabBar(TabHelp, Options{Width: 35})
-	if !strings.Contains(help, "? help") || visibleLen(help) > 35 {
-		t.Fatalf("help tab bar should fit and show help state:\n%s", help)
+	if tab, ok := TabAtColumn(TabOverview, Options{Width: 33}, 10); ok {
+		t.Fatalf("compact tab bar should not map clicks, got %v", tab)
 	}
 }
 

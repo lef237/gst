@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -32,16 +31,12 @@ const (
 	TabOverview Tab = iota
 	TabDiff
 	TabGraph
-	TabFiles
-	TabBranches
-	TabStash
-	TabRefs
-	TabRemote
+	TabRepo
 	TabHelp
 )
 
 func Tabs() []string {
-	return []string{"overview", "diff", "graph", "files", "branches", "stash", "refs", "remote"}
+	return []string{"overview", "diff", "graph", "repo"}
 }
 
 func Render(state gitstate.State, opts Options) string {
@@ -90,19 +85,11 @@ func renderTabBody(state gitstate.State, active Tab, opts Options, bodyHeight in
 			title = "commit graph --all"
 		}
 		return graphScrollPanel(title, state, opts.Width, bodyHeight, opts)
-	case TabFiles:
-		return fileScrollPanel(state, opts, bodyHeight)
 	case TabDiff:
 		d := workspaceDiff(state, opts)
 		return detailPanel(&d, opts.Width, bodyHeight, opts)
-	case TabBranches:
-		return scrollPanel("branches", branchLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
-	case TabStash:
-		return scrollPanel("stash", stashLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
-	case TabRefs:
-		return scrollPanel("refs", refLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
-	case TabRemote:
-		return scrollPanel("repository notes", noteLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
+	case TabRepo:
+		return scrollPanel("repository", repoLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
 	case TabHelp:
 		return scrollPanel("help", helpLines(state, opts.Width-4, opts), opts.Width, bodyHeight, opts)
 	default:
@@ -124,18 +111,10 @@ func MaxScroll(state gitstate.State, active Tab, opts Options) int {
 	switch active {
 	case TabGraph:
 		return max(0, len(state.Graph)-rows)
-	case TabFiles:
-		return max(0, len(state.Files)-rows)
 	case TabDiff:
 		return max(0, len(workspaceDiff(state, opts).Lines)-rows)
-	case TabBranches:
-		return max(0, len(branchLines(state, opts.Width-4, opts))-rows)
-	case TabStash:
-		return max(0, len(stashLines(state, opts.Width-4, opts))-rows)
-	case TabRefs:
-		return max(0, len(refLines(state, opts.Width-4, opts))-rows)
-	case TabRemote:
-		return max(0, len(noteLines(state, opts.Width-4, opts))-rows)
+	case TabRepo:
+		return max(0, len(repoLines(state, opts.Width-4, opts))-rows)
 	case TabHelp:
 		return max(0, len(helpLines(state, opts.Width-4, opts))-rows)
 	default:
@@ -315,9 +294,13 @@ func compactTabBar(active Tab, tabs []string, opts Options) string {
 }
 
 func helpTabBar(opts Options) string {
-	line := "1:overview 2:diff 3:graph 4:files 5:branches 6:stash 7:refs 8:remote [? help]"
-	if visibleLen(line) <= opts.Width {
-		return line
+	var line strings.Builder
+	for i, name := range Tabs() {
+		fmt.Fprintf(&line, "%d:%s ", i+1, name)
+	}
+	line.WriteString("[? help]")
+	if visibleLen(line.String()) <= opts.Width {
+		return line.String()
 	}
 	return truncate("[? help]", opts.Width)
 }
@@ -358,7 +341,7 @@ func tabKeyItems(active Tab, opts Options) []string {
 	}
 	var items []string
 	switch active {
-	case TabOverview, TabGraph, TabFiles:
+	case TabOverview, TabGraph:
 		items = []string{"j/k:select", "Enter:diff", "c:compare"}
 		if active == TabGraph {
 			if opts.GraphAll {
@@ -520,35 +503,6 @@ func lineStat(added, deleted int, opts Options) string {
 	return color(opts, fmt.Sprintf("+%d", added), green) + " " + color(opts, fmt.Sprintf("-%d", deleted), red)
 }
 
-func statText(stat gitstate.Stat, opts Options) string {
-	if !stat.Known {
-		return ""
-	}
-	if stat.Binary {
-		return color(opts, "binary", dim)
-	}
-	return lineStat(stat.Added, stat.Deleted, opts)
-}
-
-func fileLine(f gitstate.File, width int, opts Options) string {
-	stats := statText(f.Worktree, opts)
-	if f.Kind == "staged" {
-		stats = statText(f.Staged, opts)
-	}
-	if f.Kind == "staged+worktree" && f.Staged.Known && f.Worktree.Known {
-		stats = "W " + stats
-		if width >= 48 {
-			stats = "S " + statText(f.Staged, opts) + "  " + stats
-		}
-	}
-	left := colorFileStatus(f.Status, opts) + " " + padRight(fileKindLabel(f.Kind, opts), 8) + " " + safeText(f.Path)
-	if stats != "" && width >= 35 {
-		n := width - visibleLen(stats) - 1
-		return padRight(truncate(left, n), n) + " " + stats
-	}
-	return truncate(left, width)
-}
-
 func cursorLine(line string, i int, opts Options) string {
 	if opts.Interactive && opts.Cursor == i {
 		return color(opts, "> ", cyanBold) + line
@@ -580,215 +534,6 @@ func workspaceDiff(state gitstate.State, opts Options) Detail {
 	return Detail{Title: "diff worktree", Lines: state.WorktreeDiff, Message: "no worktree diff"}
 }
 
-func fileScrollPanel(state gitstate.State, opts Options, height int) string {
-	if len(state.Files) == 0 {
-		return panel("changed files", []string{color(opts, "no file changes", green)}, opts.Width, height, opts)
-	}
-	files := PrioritizedFiles(state.Files)
-	return scrollPanelFromSource("changed files", len(files), func(i int) string {
-		return cursorLine(fileLine(files[i], opts.Width-6, opts), i, opts)
-	}, opts.Width, height, opts)
-}
-
-func PrioritizedFiles(files []gitstate.File) []gitstate.File {
-	if sort.SliceIsSorted(files, func(i, j int) bool { return filePriority(files[i]) < filePriority(files[j]) }) {
-		return files
-	}
-	out := append([]gitstate.File(nil), files...)
-	sort.SliceStable(out, func(i, j int) bool {
-		return filePriority(out[i]) < filePriority(out[j])
-	})
-	return out
-}
-
-func filePriority(file gitstate.File) int {
-	switch file.Kind {
-	case "conflict":
-		return 0
-	case "staged", "staged+worktree":
-		return 1
-	case "worktree":
-		return 2
-	case "untracked":
-		return 3
-	default:
-		return 4
-	}
-}
-
-func colorFileStatus(status string, opts Options) string {
-	if !opts.Color {
-		return padRight(status, 2)
-	}
-	if status == "??" {
-		return color(opts, "??", red)
-	}
-	if len(status) < 2 {
-		return color(opts, padRight(status, 2), yellow)
-	}
-	if isConflictStatus(status) {
-		return colorStatusRune(rune(status[0]), false, opts) + colorStatusRune(rune(status[1]), false, opts)
-	}
-	return colorStatusRune(rune(status[0]), true, opts) + colorStatusRune(rune(status[1]), false, opts)
-}
-
-func isConflictStatus(status string) bool {
-	return strings.ContainsRune(status, 'U') || status == "AA" || status == "DD"
-}
-
-func colorStatusRune(r rune, index bool, opts Options) string {
-	if r == '.' || r == ' ' {
-		return " "
-	}
-	if index {
-		return color(opts, string(r), green)
-	}
-	return color(opts, string(r), red)
-}
-
-func fileKindLabel(kind string, opts Options) string {
-	switch kind {
-	case "conflict":
-		return color(opts, "CONFLICT", red)
-	case "staged+worktree":
-		return color(opts, "INDEX+WT", yellow)
-	case "staged":
-		return color(opts, "INDEX", green)
-	case "worktree":
-		return color(opts, "WORKTREE", yellow)
-	case "untracked":
-		return color(opts, "NEW", magenta)
-	default:
-		return color(opts, strings.ToUpper(kind), dim)
-	}
-}
-
-func refLines(state gitstate.State, width int, opts Options) []string {
-	if len(state.Refs) == 0 && len(state.Tags) == 0 {
-		return []string{color(opts, "no refs", dim)}
-	}
-	lines := make([]string, 0, len(state.Refs)+len(state.Tags)+3)
-	if len(state.Refs) > 0 && len(state.Tags) > 0 {
-		lines = append(lines, color(opts, "branches", cyanBold))
-	}
-	for _, ref := range state.Refs {
-		prefix := " "
-		if ref.Current {
-			prefix = color(opts, "*", green)
-		}
-		name := ref.Name
-		if ref.Remote {
-			name = color(opts, name, magenta)
-		} else if ref.Current {
-			name = color(opts, name, whiteBold)
-		}
-		scope := color(opts, "local", green)
-		if ref.Remote {
-			scope = color(opts, "remote", magenta)
-		}
-		line := fmt.Sprintf("%s %-6s %-18s %s %s", prefix, scope, name, ref.Hash, ref.Age)
-		lines = append(lines, truncate(line, width))
-	}
-
-	if len(state.Tags) > 0 {
-		if len(lines) > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, color(opts, "tags", cyanBold))
-		for _, tag := range state.Tags {
-			kind := "lightweight"
-			if tag.Annotated {
-				kind = "annotated"
-			}
-			name := color(opts, tag.Name, yellow)
-			line := fmt.Sprintf("  %-6s %-18s %s %-12s %s", color(opts, "tag", yellow), name, tag.Hash, kind, tag.Age)
-			if tag.Subject != "" {
-				line += "  " + color(opts, tag.Subject, dim)
-			}
-			lines = append(lines, truncate(line, width))
-		}
-	}
-	return lines
-}
-
-func branchLines(state gitstate.State, width int, opts Options) []string {
-	var lines []string
-	lines = append(lines, kv("current", state.Branch))
-	lines = append(lines, kv("upstream", state.Upstream))
-	if state.Upstream == "" {
-		lines = append(lines, color(opts, "this branch has no upstream; push/pull has no default partner", yellow))
-	} else {
-		switch {
-		case state.UpstreamGone:
-			lines = append(lines, color(opts, "the upstream branch is missing locally; it was deleted or not fetched yet", yellow))
-		case state.Ahead == 0 && state.Behind == 0:
-			lines = append(lines, color(opts, "current branch is synchronized with upstream", green))
-		case state.Ahead > 0 && state.Behind == 0:
-			lines = append(lines, color(opts, fmt.Sprintf("current branch is ahead by %d commit(s)", state.Ahead), yellow))
-		case state.Ahead == 0 && state.Behind > 0:
-			lines = append(lines, color(opts, fmt.Sprintf("current branch is behind by %d commit(s)", state.Behind), magenta))
-		default:
-			lines = append(lines, color(opts, fmt.Sprintf("current branch diverged: local +%d / remote +%d", state.Ahead, state.Behind), red))
-		}
-	}
-	lines = append(lines, "")
-
-	locals := 0
-	remotes := 0
-	for _, ref := range state.Refs {
-		if ref.Remote {
-			remotes++
-			continue
-		}
-		locals++
-		prefix := " "
-		if ref.Current {
-			prefix = color(opts, "*", green)
-		}
-		upstream := ref.Upstream
-		if upstream == "" {
-			upstream = "(no upstream)"
-		}
-		lines = append(lines, truncate(fmt.Sprintf("%s %-22s -> %-22s %s %s", prefix, ref.Name, upstream, ref.Hash, ref.Age), width))
-	}
-	lines = append(lines, "")
-	lines = append(lines, fmt.Sprintf("local branches: %d    remote branches: %d", locals, remotes))
-	if remotes > 0 {
-		lines = append(lines, "remote-tracking branches show the last fetched remote state")
-	}
-	return lines
-}
-
-func stashLines(state gitstate.State, width int, opts Options) []string {
-	if len(state.Stashes) == 0 {
-		return []string{
-			color(opts, "no stashes", green),
-			"stash is a temporary shelf outside the normal commit graph",
-		}
-	}
-	lines := make([]string, 0, len(state.Stashes)+2)
-	lines = append(lines, "stash entries are not on the current branch until applied")
-	lines = append(lines, "")
-	for _, stash := range state.Stashes {
-		lines = append(lines, truncate(fmt.Sprintf("%-10s %-14s %s", stash.Name, stash.Age, stash.Message), width))
-	}
-	return lines
-}
-
-func noteLines(state gitstate.State, width int, opts Options) []string {
-	var lines []string
-	for _, remote := range state.Remotes {
-		lines = append(lines, truncate(fmt.Sprintf("remote %-10s %-5s %s", remote.Name, remote.Kind, remote.URL), width))
-	}
-	for _, stash := range state.Stashes {
-		lines = append(lines, truncate(fmt.Sprintf("stash  %-10s %-12s %s", stash.Name, stash.Age, stash.Message), width))
-	}
-	for _, warning := range state.Warnings {
-		lines = append(lines, color(opts, truncate("warning "+warning, width), yellow))
-	}
-	return lines
-}
-
 func helpLines(state gitstate.State, width int, opts Options) []string {
 	lines := []string{
 		color(opts, "keys", cyanBold),
@@ -816,7 +561,7 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"i         copy staged/index diff on diff view",
 		"a         copy full text patch on diff view; binary/submodule omitted",
 		"          toggle --all on graph view",
-		"1-8       jump to a view directly",
+		"1-4       jump to a view directly",
 		"?         open this help view",
 		"t         toggle native git status",
 		"r         refresh immediately",
@@ -829,15 +574,12 @@ func helpLines(state gitstate.State, width int, opts Options) []string {
 		"          commit and tags",
 		"diff      current staged and worktree patch",
 		"graph     normal graph; press a for detailed --all graph",
-		"files     index and worktree changes",
-		"branches  current branch, upstream, and branch relationships",
-		"stash     temporary saved work outside the current branch",
-		"refs      local/remote branches and tags",
-		"remote    remotes, stashes, and collection warnings",
+		"repo      all branches, stashes, remotes, tags and collection warnings",
 		"",
 		color(opts, "mental model", cyanBold),
 		"local is your checked-out repository state",
 		"remote-tracking refs are the last fetched view of the remote",
+		"stash is work saved outside every branch until you apply it",
 		"index is the next commit you are preparing",
 		"worktree is the files currently on disk",
 		"gst never runs write operations; commands shown here are suggestions",
@@ -931,13 +673,6 @@ func clampScroll(scroll, total, rows int) int {
 	}
 	maxScroll := max(0, total-rows)
 	return min(scroll, maxScroll)
-}
-
-func kv(k, v string) string {
-	if v == "" {
-		v = "(unknown)"
-	}
-	return fmt.Sprintf("%-10s %s", k, v)
 }
 
 func colorGraph(line string, opts Options) string {
