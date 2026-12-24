@@ -338,11 +338,11 @@ func run(args []string) int {
 				stateRefreshPending = true
 			}
 		case <-resizes:
-			nextWidth, nextHeight := terminalSize()
-			if nextWidth != width || nextHeight != height {
-				width, height = nextWidth, nextHeight
-				forceDraw = true
-			}
+			// Redraw even at an unchanged size: signals can be merged when the
+			// window shrinks and grows back, and the rows have moved by then.
+			width, height = terminalSize()
+			drawer.reset()
+			forceDraw = true
 		}
 	}
 }
@@ -596,6 +596,12 @@ func setMouseCapture(on bool) {
 
 type frameDrawer struct {
 	lines []string
+}
+
+// reset forgets the previous frame. A terminal moves or rewraps its rows when
+// it is resized, so they can no longer be compared with the next frame.
+func (d *frameDrawer) reset() {
+	d.lines = nil
 }
 
 func (d *frameDrawer) draw(frame string) {

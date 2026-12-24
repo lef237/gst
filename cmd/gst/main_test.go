@@ -300,6 +300,19 @@ func TestNavigationPreservesSelectionAcrossViews(t *testing.T) {
 	}
 }
 
+func TestFrameDrawerRepaintsUnchangedLinesAfterReset(t *testing.T) {
+	d := frameDrawer{}
+	d.render("header\nbody")
+	if out := d.render("header\nbody"); out != "" {
+		t.Fatalf("an unchanged frame should not be drawn: %q", out)
+	}
+	d.reset()
+	out := d.render("header\nbody")
+	if !strings.Contains(out, "header") || !strings.Contains(out, "body") || !strings.HasSuffix(out, "\x1b[J") {
+		t.Fatalf("reset should repaint everything: %q", out)
+	}
+}
+
 func TestSelectionFollowsFileBetweenGroups(t *testing.T) {
 	file := func(name, kind string) gitstate.File { return gitstate.File{Name: name, Path: name, Kind: kind} }
 	state := func(files ...gitstate.File) gitstate.State { return gitstate.State{Files: files} }
